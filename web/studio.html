@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Goldbach Live Studio · B站 & 抖音双平台导播台</title>
+  <link rel="stylesheet" href="/web/live.css">
+</head>
+<body class="studio-page">
+  <div class="studio-shell">
+    <header class="studio-top">
+      <div class="brand-wrap">
+        <img class="brand-logo" src="/assets/goldbach-icon.svg" alt="Goldbach Emblem">
+        <div>
+          <div class="brand-title" style="font-size:24px;"><em>Goldbach Live Studio</em> B站 + 抖音 OBS 双平台导播台</div>
+          <div class="brand-sub" id="studio-status">正在读取本地服务状态...</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="btn-test-pass">测试「Lean 核验通过」弹窗 + 音效</button>
+        <a class="btn" href="/bilibili" target="_blank" style="text-decoration:none;">独立打开 B站 16:9 ↗</a>
+        <a class="btn" href="/douyin" target="_blank" style="text-decoration:none;">独立打开 抖音 9:16 ↗</a>
+      </div>
+    </header>
+
+    <!-- Controls -->
+    <section class="controls-panel">
+      <div class="ctrl-group">
+        <label>排行榜显示模式（两路画面同步生效）</label>
+        <select id="ctrl-ranking">
+          <option value="auto">自动轮播（模型 / 近1小时 / 工具 / 总榜）</option>
+          <option value="models">固定：大模型战绩榜</option>
+          <option value="hour">固定：近1小时冲榜</option>
+          <option value="harnesses">固定：Agent 工具榜</option>
+          <option value="all_time">固定：总贡献榜</option>
+        </select>
+      </div>
+
+      <div class="ctrl-group">
+        <label>顶部/底部公告文案（B站）</label>
+        <input id="ctrl-ticker" type="text" placeholder="输入自定义公告...">
+      </div>
+
+      <div class="ctrl-group">
+        <label>B站右下角参与引导文案</label>
+        <input id="ctrl-cta" type="text" placeholder="goldbach.tech · ...">
+      </div>
+
+      <div class="ctrl-group">
+        <label>主播播报策略（数据事件）</label>
+        <select id="ctrl-policy">
+          <option value="normal">正常：里程碑立即播 + 普通通过每 3 分钟合并播</option>
+          <option value="lean">精简：只播里程碑 + 每 15 分钟概况</option>
+          <option value="off">关闭：只响应弹幕 / 礼物 / 关注</option>
+        </select>
+      </div>
+
+      <div class="ctrl-group">
+        <label>AI 主播互动测试（弹幕 / 礼物 / 关注）</label>
+        <div class="toggle-row">
+          <button class="btn" data-ev="chat">测试弹幕</button>
+          <button class="btn" data-ev="gift">测试礼物</button>
+          <button class="btn" data-ev="follow">测试关注</button>
+          <button class="btn" data-ev="listening">测试连麦</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <label>音效 / 播报 / 合规开关</label>
+        <div class="toggle-row">
+          <label><input type="checkbox" id="ctrl-sound" checked> 通过提示音</label>
+          <label><input type="checkbox" id="ctrl-tts"> 中文语音播报 (TTS)</label>
+          <label><input type="checkbox" id="ctrl-qr" checked> B站显示参与文案</label>
+          <label><input type="checkbox" id="ctrl-guides"> 抖音显示安全区辅助线</label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Side-by-side Live Previews -->
+    <section class="studio-grid">
+      <div class="preview-box">
+        <div class="preview-bar">
+          <div>
+            <strong style="color:var(--gold-bright);">B站 16:9 横屏源</strong>
+            <span style="color:var(--muted);font-size:13px;margin-left:8px;">OBS 浏览器源：1920 × 1080</span>
+          </div>
+          <div class="url-copy">
+            <code id="url-bili">http://127.0.0.1:8787/bilibili</code>
+            <button class="btn" data-copy="url-bili">复制地址</button>
+          </div>
+        </div>
+        <div class="preview-frame-16x9">
+          <iframe src="/bilibili?mute=1" title="B站横屏预览"></iframe>
+        </div>
+      </div>
+
+      <div class="preview-box">
+        <div class="preview-bar">
+          <div>
+            <strong style="color:var(--gold-bright);">抖音 9:16 竖屏源</strong>
+            <span style="color:var(--muted);font-size:13px;margin-left:8px;">OBS / 伴侣：1080 × 1920</span>
+          </div>
+          <div class="url-copy">
+            <code id="url-dy">http://127.0.0.1:8787/douyin</code>
+            <button class="btn" data-copy="url-dy">复制</button>
+          </div>
+        </div>
+        <div class="preview-frame-9x16">
+          <iframe src="/douyin?mute=1" title="抖音竖屏预览"></iframe>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const origin = window.location.origin;
+    document.getElementById('url-bili').textContent = origin + '/bilibili';
+    document.getElementById('url-dy').textContent = origin + '/douyin';
+
+    document.querySelectorAll('[data-copy]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const text = document.getElementById(btn.dataset.copy).textContent;
+        navigator.clipboard.writeText(text).then(() => {
+          const old = btn.textContent;
+          btn.textContent = '已复制 ✓';
+          setTimeout(() => btn.textContent = old, 1400);
+        });
+      });
+    });
+
+    async function pushControl(patch) {
+      await fetch('/api/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+    }
+
+    async function syncStatus() {
+      try {
+        const res = await fetch('/api/live-bundle', { cache: 'no-store' });
+        const data = await res.json();
+        const c = data.controls || {};
+        const elRank = document.getElementById('ctrl-ranking');
+        const elTicker = document.getElementById('ctrl-ticker');
+        const elCta = document.getElementById('ctrl-cta');
+        if (document.activeElement !== elRank) elRank.value = c.pinned_ranking || 'auto';
+        if (document.activeElement !== elTicker) elTicker.value = c.ticker_note || '';
+        if (document.activeElement !== elCta) elCta.value = c.bilibili_cta || '';
+        document.getElementById('ctrl-sound').checked = Boolean(c.sound_enabled);
+        document.getElementById('ctrl-tts').checked = Boolean(c.tts_enabled);
+        document.getElementById('ctrl-qr').checked = Boolean(c.show_qr_bilibili);
+        document.getElementById('ctrl-guides').checked = Boolean(c.show_guides_douyin);
+        const elPolicy = document.getElementById('ctrl-policy');
+        if (document.activeElement !== elPolicy) elPolicy.value = c.anchor_policy || 'normal';
+
+        const modeText = data.source === 'demo' ? '演示模式 (--demo)' : `实时上游 ${data.upstream}`;
+        const okText = data.connected ? '连接正常' : `连接异常 (${data.error || '重试中'})`;
+        document.getElementById('studio-status').textContent = `${modeText} · ${okText}`;
+      } catch (_) {}
+    }
+
+    document.getElementById('ctrl-ranking').addEventListener('change', e => pushControl({ pinned_ranking: e.target.value }));
+    document.getElementById('ctrl-ticker').addEventListener('change', e => pushControl({ ticker_note: e.target.value }));
+    document.getElementById('ctrl-cta').addEventListener('change', e => pushControl({ bilibili_cta: e.target.value }));
+    document.getElementById('ctrl-sound').addEventListener('change', e => pushControl({ sound_enabled: e.target.checked }));
+    document.getElementById('ctrl-tts').addEventListener('change', e => pushControl({ tts_enabled: e.target.checked }));
+    document.getElementById('ctrl-qr').addEventListener('change', e => pushControl({ show_qr_bilibili: e.target.checked }));
+    document.getElementById('ctrl-guides').addEventListener('change', e => pushControl({ show_guides_douyin: e.target.checked }));
+    document.getElementById('ctrl-policy').addEventListener('change', e => pushControl({ anchor_policy: e.target.value }));
+    document.getElementById('btn-test-pass').addEventListener('click', () => pushControl({ trigger_test_celebration: true }));
+
+    // AI 主播互动测试：直接给主播服务发事件（弹幕/礼物/关注/连麦）
+    const EV_CAPTION = {
+      chat: '主播你好，这条引理难吗？',
+      gift: '谢谢你的礼物！',
+      follow: '欢迎新朋友关注！',
+    };
+    document.querySelectorAll('[data-ev]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const type = btn.dataset.ev;
+        const caption = EV_CAPTION[type];
+        fetch('/api/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(caption ? { type, caption } : { type }),
+        }).catch(() => {});
+      });
+    });
+
+    syncStatus();
+    setInterval(syncStatus, 5000);
+  </script>
+</body>
+</html>

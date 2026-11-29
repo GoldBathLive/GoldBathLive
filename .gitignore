@@ -1,0 +1,4 @@
+# 纯缓存与临时产物
+__pycache__/
+*.pyc
+.review/

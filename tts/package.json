@@ -1,0 +1,10 @@
+{
+  "name": "goldbach-live-tts",
+  "private": true,
+  "type": "module",
+  "description": "edge-tts 本地语音服务（微软 Edge 在线朗读，无需密钥）",
+  "dependencies": {
+    "edge-tts-universal": "^1.4.0",
+    "msedge-tts": "^2.1.1"
+  }
+}

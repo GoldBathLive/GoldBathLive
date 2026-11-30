@@ -28,10 +28,10 @@
       <div class="ctrl-group">
         <label>排行榜显示模式（两路画面同步生效）</label>
         <select id="ctrl-ranking">
-          <option value="auto">自动轮播（模型 / 近1小时 / 工具 / 总榜）</option>
+          <option value="auto">自动轮播（近1小时 / 累计贡献 / 模型战绩 / 模型厂商）</option>
           <option value="models">固定：大模型战绩榜</option>
           <option value="hour">固定：近1小时冲榜</option>
-          <option value="harnesses">固定：Agent 工具榜</option>
+          <option value="providers">固定：模型厂商榜</option>
           <option value="all_time">固定：总贡献榜</option>
         </select>
       </div>
@@ -49,7 +49,7 @@
       <div class="ctrl-group">
         <label>主播播报策略（数据事件）</label>
         <select id="ctrl-policy">
-          <option value="normal">正常：里程碑立即播 + 普通通过每 3 分钟合并播</option>
+          <option value="normal">正常：每 1 分钟定时播报 + 弹幕/礼物/关注优先响应</option>
           <option value="lean">精简：只播里程碑 + 每 15 分钟概况</option>
           <option value="off">关闭：只响应弹幕 / 礼物 / 关注</option>
         </select>
@@ -58,6 +58,7 @@
       <div class="ctrl-group">
         <label>AI 主播互动测试（弹幕 / 礼物 / 关注）</label>
         <div class="toggle-row">
+          <input id="test-chat-input" type="text" placeholder="输入测试弹幕（如：Lean 4 是什么？）" style="width:100%;margin-bottom:6px;">
           <button class="btn" data-ev="chat">测试弹幕</button>
           <button class="btn" data-ev="gift">测试礼物</button>
           <button class="btn" data-ev="follow">测试关注</button>
@@ -73,6 +74,96 @@
           <label><input type="checkbox" id="ctrl-qr" checked> B站显示参与文案</label>
           <label><input type="checkbox" id="ctrl-guides"> 抖音显示安全区辅助线</label>
         </div>
+      </div>
+    </section>
+
+    <section class="controls-panel" aria-label="24H 无头硬编推流">
+      <div class="ctrl-group" style="grid-column:1 / -1;">
+        <label>24H 无头硬编推流 · 虚拟屏幕 + 虚拟声卡 + AMD 780M VAAPI 硬件编码（无需 OBS）</label>
+        <div class="toggle-row" style="margin-bottom:8px;">
+          <input id="stream-server" placeholder="B站 RTMP 服务器地址（如 rtmp://live-push.bilivideo.com/live-bvc/）">
+          <input id="stream-key" type="password" autocomplete="off" placeholder="B站 串流密钥 / 推流码（仅存本机 0600 文件）">
+          <select id="stream-bitrate" style="max-width:155px;">
+            <option value="3500">3500 kbps（省宽带）</option>
+            <option value="4500" selected>4500 kbps（推荐）</option>
+            <option value="6000">6000 kbps（高码率）</option>
+          </select>
+          <select id="stream-fps" style="max-width:105px;">
+            <option value="30" selected>30 fps</option>
+            <option value="60">60 fps</option>
+          </select>
+        </div>
+        <div class="toggle-row" style="margin-bottom:6px;">
+          <button class="btn btn-primary" id="stream-start">开始 780M 硬编推流</button>
+          <button class="btn" id="stream-stop">停止推流</button>
+          <button class="btn" id="stream-save">仅保存推流配置</button>
+        </div>
+        <p id="stream-status" role="status" style="margin:4px 0 0;">正在读取推流器状态…</p>
+        <small>说明：独立虚拟声卡（<code>goldbach_live_sink</code>）只采集演播室音频，本机外放保持静音且不混入系统杂音；断流会自动重连。请在 B站「开播设置」点完开始直播后粘贴服务器地址与推流码。</small>
+      </div>
+    </section>
+
+    <section class="controls-panel" aria-label="语音合成引擎配置">
+      <div class="ctrl-group" style="grid-column:1 / -1;">
+        <label>语音合成引擎 · 阿里百炼 CosyVoice v3.5 Flash（本地 0600 安全保存 API Key）</label>
+        <div class="toggle-row" style="margin-bottom:8px;">
+          <select id="tts-provider" style="max-width:170px;">
+            <option value="bailian">阿里百炼 CosyVoice</option>
+            <option value="edge">Edge-TTS（备用）</option>
+          </select>
+          <select id="tts-model" style="max-width:220px;">
+            <option value="cosyvoice-v3.5-flash">cosyvoice-v3.5-flash（推荐）</option>
+            <option value="cosyvoice-v3-flash">cosyvoice-v3-flash（含系统音色）</option>
+            <option value="cosyvoice-v2">cosyvoice-v2</option>
+          </select>
+          <input id="tts-api-key" type="password" autocomplete="off" placeholder="填入阿里百炼 API Key（sk-...）">
+          <input id="tts-rate" type="number" min="0.5" max="2.0" step="0.05" value="1.05" style="max-width:90px;" title="语速 (0.5-2.0)">
+        </div>
+        <div class="toggle-row" style="margin-bottom:8px;">
+          <input id="tts-voice" placeholder="专属音色 ID（v3.5-flash 必填；点右侧按钮一键生成，或 v3-flash 填 longanhuan）">
+          <button class="btn" id="tts-design">一键声音设计生成拉普拉斯音色</button>
+        </div>
+        <div class="toggle-row" style="margin-bottom:6px;">
+          <input id="tts-instruction" placeholder="语气指令（如：温柔知性、专业克制、咬字清晰的数学科普女主播语气）">
+          <button class="btn btn-primary" id="tts-save">保存语音配置</button>
+          <button class="btn" id="tts-test">试听测试</button>
+        </div>
+        <p id="tts-status" role="status" style="margin:4px 0 0;">正在读取百炼语音配置…</p>
+        <small>说明：<code>cosyvoice-v3.5-flash</code> 无内置系统音色，填入 API Key 后直接点击「一键声音设计生成拉普拉斯音色」即可自动创建并绑定专属音色 ID；已有复刻/设计音色 ID 也可直接粘贴。API Key 仅保存在本机 <code>tts/tts_config.json</code>。</small>
+      </div>
+    </section>
+
+    <section class="controls-panel" aria-label="直播连接与点歌">
+      <div class="ctrl-group">
+        <label>B站真实直播间连接</label>
+        <select id="bili-mode"><option value="room">直播间直连</option><option value="open_live">开放平台身份码</option></select>
+        <div data-bili-mode="room">
+          <input id="bili-room_id" placeholder="数字房间号" inputmode="numeric">
+          <input id="bili-sessdata" type="password" autocomplete="off" placeholder="SESSDATA（可选）">
+        </div>
+        <div data-bili-mode="open_live" hidden>
+          <input id="bili-auth_code" type="password" autocomplete="off" placeholder="主播身份码 auth_code">
+          <input id="bili-app_id" placeholder="app_id" inputmode="numeric">
+          <input id="bili-access_key_id" type="password" autocomplete="off" placeholder="access_key_id">
+          <input id="bili-access_key_secret" type="password" autocomplete="off" placeholder="access_key_secret">
+        </div>
+        <div class="toggle-row"><button class="btn" id="bili-connect">连接并保存</button><button class="btn" id="bili-disconnect">断开</button></div>
+        <p id="bili-status" role="status">正在读取连接器状态…</p>
+        <small>凭据仅保存在本机 bili_config.json；已保存字段留空保留。直连受 B站接口风控限制时可使用开放平台。</small>
+      </div>
+      <div class="ctrl-group">
+        <label>弹幕点歌台 · QQ音乐 + bilibili-ordersong-plugin</label>
+        <div class="toggle-row" style="margin-bottom:6px;">
+          <input id="qq-uin" placeholder="QQ号（可选）" inputmode="numeric" style="max-width:140px;">
+          <input id="qq-cookie" type="password" autocomplete="off" placeholder="粘贴 y.qq.com 登录 Cookie（VIP 可播原唱）">
+          <button class="btn" id="qq-save">保存 QQ Cookie</button>
+        </div>
+        <p id="qq-status" role="status" style="margin:2px 0 8px;">正在读取 QQ音乐 API 状态…</p>
+        <div class="toggle-row"><input id="music-query" placeholder="歌名（默认 QQ音乐，可写 wy 歌名）"><button class="btn" id="music-request">测试点歌</button></div>
+        <div class="toggle-row"><button class="btn" id="music-skip">切歌</button><button class="btn" id="music-pause">暂停</button><button class="btn" id="music-clear">清空等待队列</button><a class="btn" href="http://127.0.0.1:8000/order" target="_blank" style="text-decoration:none;">打开点歌插件 H5 ↗</a></div>
+        <label for="music-volume">伴奏音量</label><input id="music-volume" type="range" min="0" max="1" step="0.01" value="0.35">
+        <p id="music-result" role="status"></p><p id="music-current"></p><ol id="music-queue"></ol>
+        <small>独立点歌插件 OBS 浏览器源地址：<code>http://127.0.0.1:8000/order?code={身份码}</code>（默认 QQ音乐，共享上述 Cookie，拉普拉斯说话时自动压音）。</small>
       </div>
     </section>
 
@@ -179,11 +270,18 @@
     document.querySelectorAll('[data-ev]').forEach(btn => {
       btn.addEventListener('click', () => {
         const type = btn.dataset.ev;
-        const caption = EV_CAPTION[type];
+        const customChat = document.getElementById('test-chat-input')?.value?.trim();
+        const caption = type === 'chat' ? (customChat || EV_CAPTION.chat) : EV_CAPTION[type];
         fetch('/api/event', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(caption ? { type, caption } : { type }),
+        }).then(r => r.json()).then(res => {
+          if (res?.event && typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel('goldbach-live-events');
+            ch.postMessage(res.event);
+            ch.close();
+          }
         }).catch(() => {});
       });
     });
@@ -191,5 +289,6 @@
     syncStatus();
     setInterval(syncStatus, 5000);
   </script>
+  <script src="/web/studio-services.js"></script>
 </body>
 </html>

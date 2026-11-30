@@ -1,113 +1,236 @@
-/* ============================================================
-   AI 主播 · 语音播报
-   ------------------------------------------------------------
-   优先走本机 edge-tts 服务（serve.py 代理 /api/tts → tts/server.mjs），
-   失败或服务未启动时回落到浏览器内置语音（speechSynthesis）。
-   是否启用由页面控制：?tts=1 或导播台「中文语音播报」开关。
-   ============================================================ */
-
+/* Buffered TTS playback with native fallback and RMS lip-sync. */
 (() => {
   'use strict';
 
   const state = {
-    enabled: false,
+    enabled: true,
+    muted: false,
     voice: 'zh-CN-XiaoxiaoNeural',
-    rate: '+0%',
+    rate: '+2%',
     speaking: false,
+    simulatedLevel: 0,
+    smoothedRms: 0,
+    autoplayBlocked: false,
   };
+
   let current = null;
-  let actx = null;
+  let context = null;
   let analyser = null;
-  let source = null;
-  let buf = null;
+  let buffer = null;
+  let generation = 0;
+  let blobURL = null;
+  let requestController = null;
+  let usingAnalyser = false;
+  let simTimer = null;
+  let simEndTimer = null;
+  let hardWatchdog = null;
 
-  /* 把音频接到分析器上，既能取真实音量做口型，又不影响播放 */
-  function attach(audio) {
-    try {
-      if (!actx) {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return;
-        actx = new Ctx();
-        analyser = actx.createAnalyser();
-        analyser.fftSize = 512;
-        analyser.connect(actx.destination);
-        buf = new Uint8Array(analyser.frequencyBinCount);
-      }
-      if (actx.state === 'suspended') actx.resume();
-      if (source) { try { source.disconnect(); } catch (_) {} }
-      source = actx.createMediaElementSource(audio);
-      source.connect(analyser);
-    } catch (_) {}
+  const emit = (type, detail = {}) =>
+    window.dispatchEvent(new CustomEvent(`anchorvoice:${type}`, { detail }));
+
+  function clearTimers() {
+    clearInterval(simTimer);
+    clearTimeout(simEndTimer);
+    clearTimeout(hardWatchdog);
+    simTimer = null;
+    simEndTimer = null;
+    hardWatchdog = null;
+    state.simulatedLevel = 0;
   }
 
-  function level() {
-    if (!analyser || !state.speaking) return 0;
-    try {
-      analyser.getByteTimeDomainData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) { const d = (buf[i] - 128) / 128; sum += d * d; }
-      return Math.min(1, Math.sqrt(sum / buf.length) * 4);
-    } catch (_) { return 0; }
-  }
-
-  function browserFallback(text) {
-    try {
-      if (!('speechSynthesis' in window)) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'zh-CN';
-      u.rate = 1.05;
-      window.speechSynthesis.speak(u);
-    } catch (_) {}
+  function finish(token) {
+    if (token !== generation) return;
+    generation++;
+    clearTimers();
+    state.speaking = false;
+    state.smoothedRms = 0;
+    releaseAudio();
+    emit('end');
   }
 
   function stop() {
-    if (current) { try { current.pause(); } catch (_) {} current = null; }
-    state.speaking = false;
-    try { window.speechSynthesis.cancel(); } catch (_) {}
-  }
-
-  /* 返回 true 表示已交给 edge-tts 播放；false 表示回落到浏览器语音 */
-  async function say(text) {
-    if (!state.enabled || !text) return false;
-    stop();
-    try {
-      const res = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice: state.voice, rate: state.rate }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      if (!blob.size) throw new Error('空音频');
-
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      current = audio;
-      attach(audio);
-      audio.onplaying = () => { state.speaking = true; };
-      const done = () => {
-        state.speaking = false;
-        if (current === audio) current = null;
-        URL.revokeObjectURL(url);
-      };
-      audio.onended = done;
-      audio.onerror = done;
-      await audio.play();
-      return true;
-    } catch (_) {
-      browserFallback(text);
-      return false;
+    generation++;
+    clearTimers();
+    state.smoothedRms = 0;
+    requestController?.abort();
+    requestController = null;
+    releaseAudio();
+    if (state.speaking) {
+      state.speaking = false;
+      emit('end');
     }
   }
+
+  function startSimEnvelope(token) {
+    clearInterval(simTimer);
+    const t0 = performance.now();
+    simTimer = setInterval(() => {
+      if (token !== generation) { clearInterval(simTimer); simTimer = null; return; }
+      const s = (performance.now() - t0) / 1000;
+      const phrase = Math.sin(s * 1.9) > -0.45 ? 1 : 0.08;
+      state.simulatedLevel = phrase * (0.22 + 0.36 * (0.5 + 0.5 * Math.sin(s * 11.5)));
+    }, 60);
+  }
+
+  function playCaptionFallback(text, token, reason, meta = {}) {
+    if (token !== generation) return false;
+    clearTimers();
+    if (reason === 'autoplay' && !state.muted) {
+      state.autoplayBlocked = true;
+      emit('autoplay-blocked');
+    }
+    state.speaking = true;
+    emit('start', { text, silent: true, ...meta });
+    startSimEnvelope(token);
+    const duration = Math.min(11000, Math.max(3600, text.length * 210));
+    simEndTimer = setTimeout(() => finish(token), duration);
+    return true;
+  }
+
+  function releaseAudio() {
+    if (current) {
+      current.onplaying = current.onended = current.onerror = current.onstart = current.onend = null;
+      try { current.stop?.(); current.disconnect?.(); current.pause?.(); current.removeAttribute?.('src'); current.load?.(); } catch (_) {}
+      if (window.speechSynthesis && window.SpeechSynthesisUtterance && current instanceof window.SpeechSynthesisUtterance) window.speechSynthesis.cancel();
+      current = null;
+    }
+    if (blobURL) { URL.revokeObjectURL(blobURL); blobURL = null; }
+    usingAnalyser = false;
+  }
+
+  async function fetchMP3(text, token) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      requestController = controller;
+      const timer = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch('/api/tts', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, voice: state.voice, rate: state.rate }), signal: controller.signal,
+        });
+        if (!response.ok) throw Object.assign(new Error(`TTS ${response.status}`), { retryable: response.status >= 500 });
+        const bytes = await response.arrayBuffer();
+        if (!bytes.byteLength) throw new Error('Empty TTS audio');
+        return bytes;
+      } catch (error) {
+        if (token !== generation || attempt || error.retryable === false) throw error;
+      } finally { clearTimeout(timer); if (requestController === controller) requestController = null; }
+    }
+  }
+
+  function started(text, meta, token, simulated) {
+    if (token !== generation) return;
+    state.autoplayBlocked = false;
+    emit('autoplay-unlocked');
+    state.speaking = true;
+    if (simulated) startSimEnvelope(token);
+    clearTimeout(hardWatchdog);
+    hardWatchdog = setTimeout(() => { releaseAudio(); finish(token); }, 24000);
+    emit('start', { text, ...meta });
+  }
+
+  function speechFallback(text, meta, token) {
+    const synth = window.speechSynthesis, Utterance = window.SpeechSynthesisUtterance;
+    const voice = synth?.getVoices().find(v => /^zh[-_]CN$/i.test(v.lang));
+    if (!voice || !Utterance) return playCaptionFallback(text, token, 'error', meta);
+    const utterance = new Utterance(text);
+    utterance.voice = voice; utterance.lang = 'zh-CN'; current = utterance;
+    utterance.onstart = () => started(text, meta, token, true);
+    utterance.onend = () => finish(token);
+    utterance.onerror = () => { if (token === generation) playCaptionFallback(text, token, 'error', meta); };
+    hardWatchdog = setTimeout(() => { releaseAudio(); finish(token); }, 24000);
+    synth.speak(utterance);
+    return true;
+  }
+
+  async function say(text, meta = {}) {
+    if (!state.enabled || !text) return false;
+    stop();
+    const token = generation;
+    if (state.muted) return playCaptionFallback(text, token, 'muted', meta);
+    let bytes;
+    try { bytes = await fetchMP3(text, token); }
+    catch (_) { return token === generation ? speechFallback(text, meta, token) : false; }
+    if (token !== generation) return false;
+    try {
+      if (context?.state === 'running') {
+        try {
+          const decoded = await context.decodeAudioData(bytes.slice(0));
+          if (token !== generation) return false;
+          if (!analyser) {
+            analyser = context.createAnalyser(); analyser.fftSize = 1024;
+            analyser.smoothingTimeConstant = 0.78; analyser.connect(context.destination);
+            buffer = new Uint8Array(analyser.fftSize);
+          }
+          const source = context.createBufferSource(); source.buffer = decoded;
+          source.connect(analyser); current = source; usingAnalyser = true;
+          source.onended = () => finish(token);
+          source.start(); started(text, meta, token, false);
+          return true;
+        } catch (_) { releaseAudio(); }
+      }
+      if (token !== generation) return false;
+      blobURL = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
+      const audio = new Audio(blobURL); current = audio;
+      audio.onplaying = () => started(text, meta, token, true);
+      audio.onended = () => finish(token);
+      audio.onerror = () => { if (token === generation) { releaseAudio(); playCaptionFallback(text, token, 'error', meta); } };
+      await audio.play();
+      return token === generation;
+    } catch (error) {
+      if (token !== generation) return false;
+      releaseAudio();
+      return playCaptionFallback(text, token, error?.name === 'NotAllowedError' ? 'autoplay' : 'error', meta);
+    }
+  }
+
+  function unlockAudio() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx && !context) {
+      try { context = new Ctx(); } catch (_) {}
+    }
+    if (context && context.state === 'suspended') {
+      context.resume().catch(() => {});
+    }
+    window.dispatchEvent(new CustomEvent('goldbach:unlock-audio'));
+    if (state.autoplayBlocked && context?.state === 'running') {
+      state.autoplayBlocked = false;
+      emit('autoplay-unlocked');
+    }
+  }
+  window.addEventListener('pointerdown', unlockAudio, { passive: true });
+  window.addEventListener('keydown', unlockAudio, { passive: true });
 
   window.AnchorVoice = {
     say,
     stop,
+    unlock: unlockAudio,
     configure(patch) { Object.assign(state, patch || {}); },
     get speaking() { return state.speaking; },
-    get level() { return level(); },
+    get autoplayBlocked() { return state.autoplayBlocked; },
+    get level() {
+      if (!state.speaking) {
+        state.smoothedRms *= 0.7;
+        return state.smoothedRms < 0.01 ? 0 : state.smoothedRms;
+      }
+      if (usingAnalyser && analyser && buffer && current && context && context.state === 'running') {
+        analyser.getByteTimeDomainData(buffer);
+        let sum = 0;
+        for (const x of buffer) sum += ((x - 128) / 128) ** 2;
+        const raw = Math.min(1, Math.sqrt(sum / buffer.length) * 2.5);
+        state.smoothedRms = state.smoothedRms * 0.68 + raw * 0.32;
+        if (state.smoothedRms > 0.02) return state.smoothedRms;
+      }
+      state.smoothedRms = state.smoothedRms * 0.65 + state.simulatedLevel * 0.35;
+      return state.smoothedRms;
+    },
     get enabled() { return state.enabled; },
-    set enabled(v) { state.enabled = Boolean(v); if (!v) stop(); },
+    set enabled(v) {
+      const next = Boolean(v);
+      if (state.enabled && !next) stop();
+      state.enabled = next;
+    },
+    get muted() { return state.muted; },
+    set muted(v) { state.muted = Boolean(v); },
   };
 })();

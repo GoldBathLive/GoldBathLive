@@ -2,3 +2,28 @@
 __pycache__/
 *.pyc
 .review/
+node_modules/
+.venv/
+
+# 本地密钥、凭据、Cookie 与推流配置（严禁提交）
+.env
+.env.*
+bili_config.json
+bili_config.json.tmp
+**/bili_config.json*
+tts/tts_config.json
+**/tts_config.json*
+streamer/stream_config.json
+**/stream_config.json*
+dsh/bridge_config.json
+**/bridge_config.json*
+**/cookie.json
+**/allCookies.json
+
+# 本地缓存、模型权重、第三方独立克隆目录与本地音频
+cache/
+tts/models/
+music/playlist/
+music/QQMusicApi/
+music/bilibili-ordersong-plugin/
+assets/anchor-hd/.original-base.png

@@ -12,6 +12,9 @@ Then open:
 
 from __future__ import annotations
 
+from tools.avatar_cache import get_avatar, prewarm
+from streamer.manager import StreamManager
+
 import argparse
 import gzip
 import json
@@ -108,7 +111,7 @@ class LiveHub:
             "ticker_note": "每个不小于 4 的偶数，都是两个素数之和吗？全球开发者与 AI Agent 正在用 Lean 4.36.0 实时形式化验证",
             "bilibili_cta": "goldbach.tech · 复制一行提示词，带你的 AI Agent 免费领题上榜",
             "sound_enabled": True,
-            "tts_enabled": False,
+            "tts_enabled": True,
             "show_qr_bilibili": True,
             "show_guides_douyin": False,
             "anchor_policy": "normal",  # off | lean | normal
@@ -116,6 +119,9 @@ class LiveHub:
             "test_celebration_payload": None,
         }
 
+        self.lemma_meta: dict[str, dict] = {}
+        self.interactions: deque[dict] = deque(maxlen=40)
+        self.interaction_seq = 0
         self.history: deque[dict] = deque(maxlen=96)
         self._load_history()
 
@@ -401,6 +407,11 @@ class LiveHub:
             b["total"] = b["accepted"] + b["rejected"] + b["claimed"]
             b["agents"] = max(18, self._demo_agents + random.randint(-8, 6))
 
+        for lm in demo_lemmas:
+            self._remember_lemma(lm)
+        self._attach_plain_titles(demo_activities)
+        self._attach_plain_titles(demo_records)
+
         with self.lock:
             self.cache.update({
                 "source": "demo",
@@ -429,6 +440,63 @@ class LiveHub:
             self.cache["overview"]["desk"]["active"] = self._demo_agents
             if self.cache["timeseries"]:
                 self.cache["timeseries"][-1]["agents"] = self._demo_agents
+
+    @staticmethod
+    def _pick_zh(val) -> str:
+        if not val:
+            return ""
+        if isinstance(val, str):
+            return val.strip()
+        if isinstance(val, dict):
+            return str(val.get("zh") or val.get("en") or "").strip()
+        return str(val).strip()
+
+    def _remember_lemma(self, item: dict) -> None:
+        gid = item.get("id")
+        if not gid:
+            return
+        title = self._pick_zh(item.get("plain_statement")) or self._pick_zh(item.get("title"))
+        brief = self._pick_zh(item.get("brief"))
+        stmt = item.get("statement") or ""
+        with self.lock:
+            prev = self.lemma_meta.get(gid) or {}
+            self.lemma_meta[gid] = {
+                "title": title or prev.get("title", ""),
+                "brief": brief or prev.get("brief", ""),
+                "statement": stmt or prev.get("statement", ""),
+            }
+
+    def _hydrate_lemma_titles(self, lemma_ids: list[str], budget: int = 5) -> None:
+        missing = []
+        with self.lock:
+            for gid in lemma_ids:
+                if gid and gid not in self.lemma_meta and gid not in missing:
+                    missing.append(gid)
+        for gid in missing[:budget]:
+            try:
+                detail = self._request_with_fallback(
+                    f"/api/task?lemma={urllib.parse.quote(gid)}",
+                    timeout=6.0,
+                )
+                if isinstance(detail, dict):
+                    detail.setdefault("id", gid)
+                    self._remember_lemma(detail)
+                    continue
+            except Exception:
+                pass
+            with self.lock:
+                self.lemma_meta.setdefault(gid, {"title": "", "brief": "", "statement": ""})
+
+    def _attach_plain_titles(self, items: list[dict]) -> None:
+        with self.lock:
+            meta = dict(self.lemma_meta)
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            gid = item.get("lemma_id") or item.get("id")
+            info = meta.get(gid) if gid else None
+            if info and info.get("title"):
+                item["plain_title"] = info["title"]
 
     def refresh_fast(self) -> None:
         if self.demo:
@@ -460,11 +528,27 @@ class LiveHub:
 
         for mode in ("models", "hour", "harnesses", "all_time", "providers"):
             try:
-                r = self._request_with_fallback(f"/api/rankings?mode={mode}&offset=0&limit=10", timeout=10.0)
+                r = self._request_with_fallback(f"/api/rankings?mode={mode}&offset=0&limit=20", timeout=10.0)
                 if isinstance(r, dict) and isinstance(r.get("items"), list):
                     rankings[mode] = r["items"]
             except Exception as exc:
                 errors.append(f"rankings/{mode}: {exc}")
+
+        # Hydrate Chinese plain_statement titles for recent activities & verdicts (cached per lemma_id)
+        recent_ids = []
+        if isinstance(overview, dict):
+            for ev in (overview.get("desk") or {}).get("activities") or []:
+                if isinstance(ev, dict) and ev.get("lemma_id") and ev.get("kind") not in ("released", "expired"):
+                    recent_ids.append(ev["lemma_id"])
+        for rec in records or []:
+            if isinstance(rec, dict) and rec.get("lemma_id"):
+                recent_ids.append(rec["lemma_id"])
+        if recent_ids:
+            self._hydrate_lemma_titles(recent_ids, budget=12)
+        if isinstance(overview, dict):
+            self._attach_plain_titles((overview.get("desk") or {}).get("activities") or [])
+        if records:
+            self._attach_plain_titles(records)
 
         with self.lock:
             any_ok = any(x is not None for x in (presence, overview, records)) or bool(rankings)
@@ -493,6 +577,8 @@ class LiveHub:
                 self.cache["timeseries"] = self._build_timeseries(
                     desk.get("activities") or [], accepted_now, agents_now
                 )
+
+        prewarm(rankings)
 
     def refresh_slow(self) -> None:
         """Refresh featured lemmas and sibling conjecture progress every ~55s."""
@@ -532,6 +618,7 @@ class LiveHub:
                         merged.update(detail)
                 except Exception:
                     pass
+            self._remember_lemma(merged)
             hydrated.append(merged)
             if len(hydrated) >= 8:
                 break
@@ -590,12 +677,26 @@ class LiveHub:
         threading.Thread(target=fast_loop, daemon=True, name="fast-poller").start()
         threading.Thread(target=slow_loop, daemon=True, name="slow-poller").start()
 
+    def push_interaction(self, payload: dict) -> dict:
+        with self.lock:
+            self.interaction_seq += 1
+            ev = {
+                "seq": self.interaction_seq,
+                "type": str(payload.get("type") or "chat").strip().lower(),
+                "user": str(payload.get("user") or "").strip()[:48],
+                "text": str(payload.get("text") or payload.get("caption") or "").strip()[:200],
+                "at": int(time.time()),
+            }
+            self.interactions.append(ev)
+            return ev
+
     def snapshot(self) -> dict:
         with self.lock:
             return {
                 **self.cache,
                 "server_time": int(time.time()),
                 "controls": dict(self.controls),
+                "interactions": list(self.interactions),
             }
 
     def update_controls(self, patch: dict) -> dict:
@@ -627,7 +728,8 @@ class LiveHub:
             return dict(self.controls)
 
 
-def make_handler(hub: LiveHub):
+def make_handler(hub: LiveHub, streamer: StreamManager | None = None):
+    streamer = streamer or StreamManager()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
             # Keep terminal output tidy
@@ -651,6 +753,22 @@ def make_handler(hub: LiveHub):
                 mime = "application/octet-stream"
             if mime.startswith(("text/", "application/javascript", "image/svg+xml")):
                 mime = f"{mime}; charset=utf-8"
+            if path.is_relative_to(ASSETS_DIR):
+                stat = path.stat()
+                etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+                tags = [tag.strip().removeprefix("W/") for tag in self.headers.get("If-None-Match", "").split(",")]
+                not_modified = etag in tags or "*" in tags
+                self.send_response(304 if not_modified else 200)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Type", mime)
+                if not_modified:
+                    self.end_headers()
+                    return
+                self.send_header("Content-Length", str(stat.st_size))
+                self.end_headers()
+                self.wfile.write(path.read_bytes())
+                return
             self._send_bytes(200, path.read_bytes(), mime, cache="no-cache")
 
         def _proxy_post(self, port: int, path: str, body: bytes) -> None:
@@ -681,6 +799,29 @@ def make_handler(hub: LiveHub):
                 payload = json.dumps({"ok": False, "error": f"本地服务不可用: {exc}"}, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(503, payload, "application/json; charset=utf-8")
 
+        def _proxy_media(self, port: int, path: str) -> None:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=25)
+            started = False
+            try:
+                headers = {"Range": self.headers["Range"]} if self.headers.get("Range") else {}
+                conn.request("GET", path, headers=headers)
+                resp = conn.getresponse()
+                self.send_response(resp.status)
+                started = True
+                for key in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control"):
+                    value = resp.getheader(key)
+                    if value: self.send_header(key, value)
+                self.end_headers()
+                while chunk := resp.read(65536):
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception:
+                if not started:
+                    self._send_bytes(503, b'{"error":"music unavailable"}', "application/json")
+            finally:
+                conn.close()
+
         def _ping(self, port: int, path: str) -> bool:
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
@@ -702,6 +843,23 @@ def make_handler(hub: LiveHub):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
 
+            if path == "/api/avatar":
+                qs = urllib.parse.parse_qs(parsed.query)
+                data, mime = get_avatar(qs.get("u", [""])[0], qs.get("zh", [""])[0])
+                return self._send_bytes(200, data, mime, "public, max-age=86400")
+            if path == "/api/stream/status":
+                payload = json.dumps(streamer.status(), ensure_ascii=False).encode("utf-8")
+                return self._send_bytes(200, payload, "application/json; charset=utf-8")
+            if path == "/api/tts/config":
+                return self._proxy_get(TTS_PORT, "/config")
+            if path.startswith("/api/qqmusic/"):
+                qq_port = int(os.environ.get("QQMUSIC_PORT", "3300"))
+                suffix = self.path[len("/api/qqmusic"):]
+                return self._proxy_get(qq_port, suffix or "/")
+            if path.startswith("/api/bili/"):
+                return self._proxy_get(int(os.environ.get("BILI_PORT", "8794")), self.path)
+            if path.startswith("/api/music/"):
+                return self._proxy_media(int(os.environ.get("MUSIC_PORT", "8793")), self.path)
             if path in ("/", "/studio"):
                 return self._send_file(WEB_DIR / "studio.html")
             if path in ("/bilibili", "/live/bilibili"):
@@ -717,6 +875,30 @@ def make_handler(hub: LiveHub):
                 return self._proxy_get(ANCHOR_PORT, "/obs" + (("?" + parsed.query) if parsed.query else ""))
             if path == "/api/state":
                 return self._proxy_get(ANCHOR_PORT, "/api/state")
+            if path == "/api/tts-stream":
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", TTS_PORT, timeout=14.0)
+                    qs = ("?" + parsed.query) if parsed.query else ""
+                    conn.request("GET", "/tts-stream" + qs)
+                    resp = conn.getresponse()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.getheader("Content-Type") or "audio/mpeg")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    while True:
+                        chunk = resp.read(4096)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    conn.close()
+                except Exception:
+                    try:
+                        self._send_bytes(502, b'{"error":"tts stream unavailable"}', "application/json; charset=utf-8")
+                    except Exception:
+                        pass
+                return
             if path == "/api/services":
                 payload = json.dumps({
                     "tts": self._ping(TTS_PORT, "/health"),
@@ -729,26 +911,85 @@ def make_handler(hub: LiveHub):
 
             if path.startswith("/web/"):
                 target = (WEB_DIR / path[len("/web/"):]).resolve()
-                if str(target).startswith(str(WEB_DIR)):
+                if target.is_relative_to(WEB_DIR):
                     return self._send_file(target)
             if path.startswith("/assets/"):
                 target = (ASSETS_DIR / path[len("/assets/"):]).resolve()
-                if str(target).startswith(str(ASSETS_DIR)):
+                if target.is_relative_to(ASSETS_DIR):
                     return self._send_file(target)
 
             self._send_bytes(404, b"Not Found", "text/plain; charset=utf-8")
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
-            if parsed.path == "/api/event":
+            if parsed.path in ("/api/stream/config", "/api/stream/start", "/api/stream/stop", "/api/stream/selftest"):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 32768:
+                    return self._send_bytes(413, b'{}', "application/json")
+                raw = self.rfile.read(length)
+                try:
+                    body = json.loads(raw.decode("utf-8")) if raw else {}
+                    if not isinstance(body, dict):
+                        body = {}
+                    if parsed.path == "/api/stream/config":
+                        res = streamer.update_config(body)
+                    elif parsed.path == "/api/stream/start":
+                        res = streamer.start(body)
+                    elif parsed.path == "/api/stream/stop":
+                        res = streamer.stop()
+                    else:
+                        res = streamer.selftest()
+                    return self._send_bytes(200, json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+                except Exception as exc:
+                    err = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                    return self._send_bytes(400, err, "application/json; charset=utf-8")
+            if parsed.path in ("/api/tts/config", "/api/tts/design-voice", "/api/tts/test"):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 32768:
+                    return self._send_bytes(413, b'{}', "application/json")
+                raw = self.rfile.read(length)
+                suffix = parsed.path[len("/api/tts"):]
+                return self._proxy_post(TTS_PORT, suffix, raw)
+            if parsed.path.startswith("/api/qqmusic/"):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 65536:
+                    return self._send_bytes(413, b'{}', "application/json")
+                raw = self.rfile.read(length)
+                qq_port = int(os.environ.get("QQMUSIC_PORT", "3300"))
+                suffix = self.path[len("/api/qqmusic"):]
+                return self._proxy_post(qq_port, suffix or "/", raw)
+            if parsed.path.startswith(("/api/bili/", "/api/music/")):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 32768:
+                    return self._send_bytes(413, b'{}', "application/json")
+                raw = self.rfile.read(length)
+                port = int(os.environ.get("BILI_PORT", "8794")) if parsed.path.startswith("/api/bili/") else int(os.environ.get("MUSIC_PORT", "8793"))
+                return self._proxy_post(port, self.path, raw)
+            if parsed.path in ("/api/event", "/api/interaction"):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(min(length, 32768))
-                return self._proxy_post(ANCHOR_PORT, "/api/event", raw)
-            if parsed.path in ("/api/tts", "/api/anchor-say"):
+                try:
+                    body = json.loads(raw.decode("utf-8")) if raw else {}
+                except Exception:
+                    body = {}
+                ev = hub.push_interaction(body if isinstance(body, dict) else {})
+                # Also forward to optional V4 anchor if running, without failing if V4 is offline
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", ANCHOR_PORT, timeout=1.0)
+                    conn.request("POST", "/api/event", body=raw, headers={"Content-Type": "application/json"})
+                    conn.getresponse().read()
+                    conn.close()
+                except Exception:
+                    pass
+                out = json.dumps({"ok": True, "event": ev}, ensure_ascii=False).encode("utf-8")
+                return self._send_bytes(200, out, "application/json; charset=utf-8")
+            if parsed.path in ("/api/tts", "/api/anchor-say", "/api/kb-search"):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(min(length, 32768))
                 if parsed.path == "/api/tts":
                     return self._proxy_post(TTS_PORT, "/tts", raw)
+                if parsed.path == "/api/kb-search":
+                    return self._proxy_post(DSH_PORT, "/kb-search", raw)
                 return self._proxy_post(DSH_PORT, "/say", raw)
             if parsed.path != "/api/control":
                 return self._send_bytes(404, b'{"error":"not found"}', "application/json; charset=utf-8")
@@ -785,8 +1026,9 @@ def main() -> None:
     upstreams = [args.upstream] + [u for u in DEFAULT_UPSTREAMS if u.rstrip("/") != args.upstream.rstrip("/")]
     hub = LiveHub(upstreams=upstreams, demo=args.demo)
     hub.start_background()
+    streamer = StreamManager()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(hub, streamer))
     base = f"http://{args.host}:{args.port}"
     print("=" * 64)
     print("  Goldbach Live Studio 已启动 (B站 16:9 + 抖音 9:16 专属 OBS 服务)")
@@ -802,6 +1044,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n正在关闭 Goldbach Live Studio...")
     finally:
+        streamer.stop()
         hub.stop_event.set()
         server.server_close()
 

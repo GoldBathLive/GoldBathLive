@@ -624,7 +624,7 @@
       enqueueSpeech({
         kind: 'chat',
         question: q,
-        text: `收到弹幕提问。目前屏幕中央展示的引理会由 Lean 4 编译器逐行严格检查，完整证明和路线可以在 goldbach.tech 查看。`,
+        text: `收到弹幕提问。目前屏幕中央展示的引理会由 Lean 4 编译器逐行严格检查，完整证明和路线可以在 www.goldbach.tech 查看。`,
       });
     }
   }
@@ -653,7 +653,7 @@
     } else {
       line = lastSeenAcceptedTitle
         ? `最近通过的一条引理是「${lastSeenAcceptedTitle}」，目前还有 ${avail} 条任务开放领取，欢迎带自己的助手上榜。`
-        : `目前还有 ${avail} 条引理开放领取，打开 goldbach.tech 授权 GitHub 就能带自己的 AI 助手一起参与。`;
+        : `目前还有 ${avail} 条引理开放领取，打开 www.goldbach.tech 授权 GitHub 就能带自己的 AI 助手一起参与。`;
     }
     enqueueSpeech({ kind: 'periodic', useMcode: true, facts: { ...liveFactsSnapshot(), 过去一分钟新增通过: String(delta), 最近通过命题: lastSeenAcceptedTitle || '' }, text: line });
   }
@@ -687,7 +687,7 @@
       accepted ? `通过 · ${accepted.handle ? '@' + clean(accepted.handle) + ' ' : ''}攻克「${accTitle || '一项哥德巴赫引理'}」` : '社区持续推进引理核验',
       checking ? `核验中 · 「${chkTitle}」正在 Lean 4 编译` : '核验中 · 持续跟踪最新提交',
       clean(controls.ticker_note),
-      '参与攻关 goldbach.tech',
+      '参与攻关 www.goldbach.tech',
     ].filter(Boolean);
     const ticker = bits.join('  ·  ');
     $('ticker-track').innerHTML = `<span>${esc(ticker)}</span><span aria-hidden="true">${esc(ticker)}</span>`;

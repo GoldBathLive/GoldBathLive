@@ -188,3 +188,14 @@ test('music anti-abuse: duration cap, online dedupe, unsafe query block, FIFO co
  const maskedSkip=(await call('skip',{user:'一***',user_id:''})).data;
  assert.equal(maskedSkip.voted,true);assert.equal(maskedSkip.current.title,'七分名曲');
 });
+test('knowledge base uses www.goldbach.tech for all spoken URLs and answers URL queries',async()=>{
+ const server=bridgeServer();
+ const res=await request(server,'/kb-search',{query:'官网网址打不开怎么进',top_k:2});
+ assert.equal(res.status,200);
+ assert.ok(res.data.hits.length>=1);
+ assert.match(res.data.hits[0].spoken,/www\.goldbach\.tech/);
+ const kb=JSON.parse(fs.readFileSync(new URL('../knowledge/goldbach_kb.json',import.meta.url),'utf8'));
+ for(const item of kb){
+  if(item.spoken) assert.doesNotMatch(item.spoken,/(?<!www\.)goldbach\.tech/i,item.id);
+ }
+});

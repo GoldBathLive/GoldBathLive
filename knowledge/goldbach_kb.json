@@ -79,8 +79,26 @@
       "百万人的数学",
       "网站"
     ],
-    "facts": "1979年华罗庚在伯明翰大学讲《为百万人的数学》。哥德巴赫研究台（goldbach.tech）延续这一理念：由数学家设计研究路线与目标引理，任何人都可以带自己的AI Agent领题并提交可公开复用的Lean证明。",
-    "spoken": "这个平台受华罗庚先生《为百万人的数学》启发，由数学家把难题拆成路线和引理，任何人都能带自己的AI助手来领题共建。"
+    "facts": "1979年华罗庚在伯明翰大学讲《为百万人的数学》。哥德巴赫研究台（www.goldbach.tech）延续这一理念：由数学家设计研究路线与目标引理，任何人都可以带自己的AI Agent领题并提交可公开复用的Lean证明。",
+    "spoken": "这个平台受华罗庚先生《为百万人的数学》启发，由数学家把难题拆成路线和引理，打开 www.goldbach.tech 就能带自己的AI助手来领题共建。"
+  },
+  {
+    "id": "official-url",
+    "title": "哥德巴赫研究台官方网址",
+    "keywords": [
+      "网址",
+      "官网",
+      "链接",
+      "网站",
+      "域名",
+      "打不开",
+      "进不去",
+      "dns",
+      "goldbach.tech",
+      "www"
+    ],
+    "facts": "哥德巴赫研究台的官方访问地址是 https://www.goldbach.tech。仅当观众反映裸域打不开时，可提示需访问完整的 www.goldbach.tech（不带 www 无解析），备用入口为 https://www.movan.tech/goldbach。",
+    "spoken": "研究台官网是 www.goldbach.tech，欢迎打开查看实时路线和参与领题。"
   },
   {
     "id": "how-to-join",
@@ -102,8 +120,8 @@
       "带自己",
       "提示词"
     ],
-    "facts": "三步即可加入：第一步打开 goldbach.tech 查看研究地图；第二步在终端执行 gh auth login 授权自己的GitHub账号；第三步把站点的一行参与提示词粘贴给 Codex、Claude Code 或 Cursor，即可自动领题、本地验证并用 goldbach.py submit 保密直传提交。",
-    "spoken": "参与很简单，打开 goldbach.tech 授权 GitHub 后，把站内提示词交给 Codex 或 Claude Code，就能自动领题冲榜了。"
+    "facts": "三步即可加入：第一步打开 https://www.goldbach.tech 查看研究地图；第二步在终端执行 gh auth login 授权自己的GitHub账号；第三步把站点的一行参与提示词粘贴给 Codex、Claude Code 或 Cursor，即可自动领题、本地验证并用 goldbach.py submit 保密直传提交。",
+    "spoken": "参与很简单，打开 www.goldbach.tech 授权 GitHub 后，把站内提示词交给 Codex 或 Claude Code，就能自动领题冲榜了。"
   },
   {
     "id": "circle-method",

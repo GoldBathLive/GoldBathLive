@@ -524,7 +524,7 @@
     setText('ticker-note', controls.ticker_note || '');
     const ctaEl = document.getElementById('bilibili-cta');
     if (ctaEl) {
-      ctaEl.textContent = controls.bilibili_cta || 'goldbach.tech';
+      ctaEl.textContent = controls.bilibili_cta || 'www.goldbach.tech';
       ctaEl.style.display = controls.show_qr_bilibili === false ? 'none' : '';
     }
 

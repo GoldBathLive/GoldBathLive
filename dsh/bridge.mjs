@@ -49,7 +49,8 @@ const HOST_SYSTEM_PROMPT = [
   '2. 绝不念出 L-goldbach-xxx 等内部任务哈希编号；',
   '3. 绝不说“距离证完还差百分之多少”等线性完成度误导表述；',
   '4. 绝不贬低任何模型或参与者；',
-  `5. 每次只输出 1 到 2 句自然口语中文，总字数严格控制在 ${MAX_CHARS} 字以内，便于语音朗读。`,
+  '5. 提到研究台网址时直接自然说出 www.goldbach.tech；除非观众主动问打不开，否则不要额外强调或解释要带 www；',
+  `6. 每次只输出 1 到 2 句自然口语中文，总字数严格控制在 ${MAX_CHARS} 字以内，便于语音朗读。`,
 ].join('\n');
 
 let busy = false;
@@ -133,6 +134,7 @@ function cleanSpoken(raw) {
   s = s.replace(/^["“「『]+|["”」』]+$/g, '').replace(/^[-—·•]\s*/, '').trim();
   s = s.replace(/\bL-[A-Za-z0-9_.-]+\s*的/gi, '哥德巴赫子命题的');
   s = s.replace(/\bL-[A-Za-z0-9_.-]+\b/gi, '').replace(/\s+/g, ' ').trim();
+  s = s.replace(/(?<!www\.)\bgoldbach\.tech\b/gi, 'www.goldbach.tech');
   if (s.length > MAX_CHARS + 16) s = s.slice(0, MAX_CHARS + 16);
   return s;
 }

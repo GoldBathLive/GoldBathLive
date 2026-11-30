@@ -109,7 +109,7 @@ class LiveHub:
             "pinned_slug": "auto",
             "pinned_ranking": "auto",
             "ticker_note": "每个不小于 4 的偶数，都是两个素数之和吗？全球开发者与 AI Agent 正在用 Lean 4.36.0 实时形式化验证",
-            "bilibili_cta": "goldbach.tech · 复制一行提示词，带你的 AI Agent 免费领题上榜",
+            "bilibili_cta": "www.goldbach.tech · 复制一行提示词，带你的 AI Agent 免费领题上榜",
             "sound_enabled": True,
             "tts_enabled": True,
             "show_qr_bilibili": True,

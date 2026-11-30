@@ -420,7 +420,7 @@ async function askGemini(prompt, onChunk = null, gcfg = getGeminiConfig()) {
   const t0 = Date.now();
   const endpoint = `${gcfg.baseUrl}/v1beta/models/${encodeURIComponent(gcfg.model)}:streamGenerateContent?alt=sse`;
   const thinkingConfig = buildGeminiThinkingConfig(gcfg.model, gcfg.thinkingLevel);
-  const generationConfig = { maxOutputTokens: 220, thinkingConfig };
+  const generationConfig = { maxOutputTokens: 2048, thinkingConfig };
   const payload = {
     systemInstruction: { parts: [{ text: HOST_SYSTEM_PROMPT }] },
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -477,8 +477,8 @@ async function askModel(prompt, onChunk = null) {
   if (gcfg.provider === 'gemini' && gcfg.apiKey) {
     try {
       return await askGemini(prompt, onChunk, gcfg);
-    } catch (_) {
-      // Fall back cleanly to warm mcode ACP if Gemini is temporarily unreachable
+    } catch (err) {
+      console.error('[bridge] Gemini 失败，回落 mcode:', err?.message || err);
     }
   }
   try {

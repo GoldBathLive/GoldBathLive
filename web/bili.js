@@ -303,6 +303,10 @@
   }
 
   function animate(now) {
+    if (lastFrame && now - lastFrame < 31) {
+      requestAnimationFrame(animate);
+      return;
+    }
     const dt = Math.min((now - lastFrame) / 1000 || 0, 0.1);
     lastFrame = now;
 

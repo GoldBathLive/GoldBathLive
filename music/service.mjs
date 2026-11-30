@@ -5,17 +5,29 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {LRUCache} from 'lru-cache';
+import {RateLimiterMemory} from 'rate-limiter-flexible';
 import {readJSON,send,post,publicFetch} from '../tools/service-utils.mjs';
+import {checkUnsafe,sanitizeNickname} from '../tools/safety.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const MIME={'.mp3':'audio/mpeg','.ogg':'audio/ogg','.m4a':'audio/mp4','.wav':'audio/wav','.aac':'audio/aac','.webm':'audio/webm'};
 const MAIN=process.env.GOLDBACH_LOCAL_URL||'http://127.0.0.1:8787';
 const QQMUSIC_API=(process.env.QQMUSIC_API||'http://127.0.0.1:3300').replace(/\/$/,'');
+const MAX_DURATION_SEC=Number(process.env.MUSIC_MAX_DURATION_SEC||360);
+const MAX_PER_USER=Number(process.env.MUSIC_MAX_PER_USER||2);
+const SKIP_VOTES_REQUIRED=Number(process.env.MUSIC_SKIP_VOTES||3);
+const CACHE_MAX_BYTES=Number(process.env.MUSIC_CACHE_MAX_MB||2048)*1024*1024;
 export class MusicService {
   constructor({playlist=process.env.MUSIC_PLAYLIST||path.join(ROOT,'music/playlist'),cache=process.env.MUSIC_CACHE||path.join(ROOT,'cache/music'),notify=true,resolver=null,qqAutoIdle=null}={}) {
-    this.playlist=playlist;this.cache=cache;this.notify=notify;this.resolver=resolver;this.queue=[];this.current=null;this.paused=false;this.volume=.35;this.catalog=new Map();this.cooldowns=new Map();this.pending=0;this.idleIndex=0;this.idleSuppressed=false;this.errors='';
+    this.playlist=playlist;this.cache=cache;this.notify=notify;this.resolver=resolver;this.queue=[];this.current=null;this.paused=false;this.volume=.35;this.catalog=new Map();this.pending=0;this.idleIndex=0;this.idleSuppressed=false;this.errors='';
+    this.reqLimiter=new RateLimiterMemory({points:1,duration:15});
+    this.skipLimiter=new RateLimiterMemory({points:1,duration:10});
+    this.skipVotes=new LRUCache({max:100,ttl:5*60*1000});
+    this.cacheWrites=0;
     this.qqAutoIdle=qqAutoIdle!==null?Boolean(qqAutoIdle):(!resolver&&process.env.QQMUSIC_AUTO_IDLE!=='0');
     this.qqPool=[];this.qqPoolAt=0;this.qqPoolIdx=0;this.qqNextIdle=null;this.qqLoading=false;this.qqRetryAfter=0;this.qqFailStreak=0;
     this.scan();
+    this.pruneCache();
   }
   scan() {
     fs.mkdirSync(this.playlist,{recursive:true});fs.mkdirSync(this.cache,{recursive:true});
@@ -181,11 +193,30 @@ export class MusicService {
     else if(this.qqAutoIdle&&!this.queue.length&&!this.qqNextIdle)this.ensureQQIdle();
     return {ok:true,current:this.publicSong(this.current),queue:this.queue.map(s=>this.publicSong(s)),paused:this.paused,volume:this.volume,error:this.errors};
   }
-  rate(user,kind='request') {
-    const key=kind+':'+String(user||'anonymous').slice(0,100),now=Date.now(),last=this.cooldowns.get(key)||0;
-    if(now-last<(kind==='skip'?10000:15000))throw new Error('点歌太快啦，请稍后再试');
-    if(this.cooldowns.size>2000)for(const [k,t] of this.cooldowns)if(now-t>60000)this.cooldowns.delete(k);
-    this.cooldowns.set(key,now);
+  async rate(user,kind='request') {
+    const key=String(user||'anonymous').slice(0,100);
+    const limiter=kind==='skip'?this.skipLimiter:this.reqLimiter;
+    try {await limiter.consume(key);}catch {throw new Error(kind==='skip'?'切歌操作太快啦，请稍后再试':'点歌太快啦，请稍后再试');}
+  }
+  pruneCache() {
+    try {
+      const protectedFiles=new Set([this.current?.file,this.qqNextIdle?.file,...this.queue.map(s=>s.file)].filter(Boolean));
+      const entries=fs.readdirSync(this.cache)
+        .filter(f=>f.endsWith('.audio'))
+        .map(f=>{
+          const p=path.join(this.cache,f);
+          try {const st=fs.statSync(p);return {p,size:st.size,mtime:st.mtimeMs};}catch {return null;}
+        })
+        .filter(Boolean)
+        .sort((a,b)=>a.mtime-b.mtime);
+      let total=entries.reduce((s,e)=>s+e.size,0);
+      for(const e of entries) {
+        if(total<=CACHE_MAX_BYTES)break;
+        if(protectedFiles.has(e.p))continue;
+        try {fs.unlinkSync(e.p);total-=e.size;}catch {}
+        try {fs.unlinkSync(e.p+'.json');}catch {}
+      }
+    }catch {}
   }
   async cacheRemote(url,meta,signal) {
     const id=createHash('sha256').update(url).digest('hex').slice(0,24),file=path.join(this.cache,id+'.audio'),side=file+'.json';
@@ -205,6 +236,7 @@ export class MusicService {
       await pipeline(limited(),out);
       if(bytes<128)throw new Error('音频为空');
       fs.renameSync(temp,file);fs.writeFileSync(side,JSON.stringify({mime}));
+      if(++this.cacheWrites%10===0)this.pruneCache();
     }catch(e){try{fs.unlinkSync(temp);}catch {}throw e;}finally {clearTimeout(timeout);}
     return {...meta,id,file,mime};
   }
@@ -272,11 +304,24 @@ export class MusicService {
     throw new Error(qqErr||'未找到可播放音源，请先在导播台配置 QQ音乐 Cookie 或放入本地歌单');
   }
   async request(body) {
-    const user=String(body.user||'观众').slice(0,48);
+    const user=sanitizeNickname(body.user,'观众');
+    const uid=String(body.user_id||user).slice(0,100);
+    const rawQuery=String(body.query||body.title||'').trim();
+    if(rawQuery&&checkUnsafe(rawQuery).unsafe)throw new Error('该点歌内容不适合直播间播放');
     if(this.queue.length+this.pending>=15)throw new Error('歌单已满，最多排队 15 首');
-    this.rate(body.user_id||user);this.pending++;
+    const userQueued=this.queue.filter(s=>(s.user_id||s.user)===uid).length;
+    if(userQueued>=MAX_PER_USER)throw new Error(`每位观众同时最多排队 ${MAX_PER_USER} 首，请等播完再点哦`);
+    await this.rate(uid,'request');this.pending++;
     try {
-      const song={...await this.resolve(body,AbortSignal.timeout(16000)),user};
+      const resolved=await this.resolve(body,AbortSignal.timeout(16000));
+      if(checkUnsafe(`${resolved.title||''} ${resolved.artist||''}`).unsafe)throw new Error('该歌曲名称不适合直播间播放');
+      if(resolved.duration&&Number(resolved.duration)>MAX_DURATION_SEC)throw new Error(`单曲时长不能超过 ${Math.floor(MAX_DURATION_SEC/60)} 分钟哦`);
+      if(resolved.platform){
+        const norm=s=>String(s||'').toLowerCase().replace(/\s+/g,'');
+        const dup=[this.current,...this.queue].some(s=>s&&!s.idle&&(s.id===resolved.id||(norm(s.title)===norm(resolved.title)&&norm(s.artist)===norm(resolved.artist))));
+        if(dup)throw new Error('这首歌已经在播放或排队中啦');
+      }
+      const song={...resolved,user,user_id:uid};
       this.catalog.set(song.id,song);this.idleSuppressed=false;
       this.queue.push(song);let position=this.queue.length;
       if(!this.current||this.current.idle){this.advance();position=0;}
@@ -284,9 +329,24 @@ export class MusicService {
       return {ok:true,song:this.publicSong(song),position};
     }finally {this.pending--;}
   }
-  skip(body={}) {
-    if(body.user||body.user_id)this.rate(body.user_id||body.user,'skip');
+  async skip(body={}) {
+    const hasViewer=Boolean(body.user||body.user_id);
+    const voter=String(body.user_id||body.user||'').slice(0,100);
+    if(hasViewer)await this.rate(voter,'skip');
     if(body.play_id&&body.play_id!==this.current?.play_id)return this.state();
+    if(hasViewer&&this.current&&!this.current.idle&&!body.failed){
+      const owner=String(this.current.user_id||this.current.user||'');
+      if(owner&&voter!==owner&&String(body.user||'')!==String(this.current.user||'')){
+        const pid=this.current.play_id||this.current.id;
+        let voters=this.skipVotes.get(pid);
+        if(!voters){voters=new Set();this.skipVotes.set(pid,voters);}
+        voters.add(voter);
+        if(voters.size<SKIP_VOTES_REQUIRED){
+          return {...this.state(),voted:true,votes:voters.size,needed:SKIP_VOTES_REQUIRED};
+        }
+        this.skipVotes.delete(pid);
+      }
+    }
     if(body.failed&&this.current?.idle){
       if(this.current?.qqIdle){
         this.qqFailStreak=(this.qqFailStreak||0)+1;
@@ -326,13 +386,14 @@ export function createServer(service=new MusicService()) {
     if(req.method==='POST') {
       const body=await readJSON(req);
       if(route==='/api/music/request')return send(res,200,await service.request(body));
-      if(route==='/api/music/skip')return send(res,200,service.skip(body));
+      if(route==='/api/music/skip')return send(res,200,await service.skip(body));
       if(route==='/api/music/control')return send(res,200,service.control(body));
     }
     send(res,404,{error:'not found'});
   }catch(e){send(res,400,{ok:false,error:e.message});}});
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(process.env.GOLDBACH_AUTORUN==='1'||(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))){
   const svc=new MusicService();
-  createServer(svc).listen(Number(process.env.MUSIC_PORT||8793),'127.0.0.1',()=>{console.log('[music] ready (QQ音乐推荐歌单自动空闲播放已启用)');svc.ensureQQIdle();});
+  createServer(svc).listen(Number(process.env.MUSIC_PORT||8793),'127.0.0.1',()=>{console.log('[music] ready (QQ推荐歌单自动空闲播放已启用)');svc.ensureQQIdle();});
+  setInterval(()=>{fetch(`${QQMUSIC_API}/user/refresh`,{signal:AbortSignal.timeout(10000)}).catch(()=>{});},6*3600*1000).unref();
 }

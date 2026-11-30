@@ -8,6 +8,7 @@ import path from 'node:path';
 import {deflateSync,brotliCompressSync} from 'node:zlib';
 import {createHmac,createHash} from 'node:crypto';
 import policy from '../web/host-policy.js';
+import {checkUnsafe,sanitizeNickname,isWaterDanmaku,safetyStats} from '../tools/safety.mjs';
 import {packet,unpack,parseEvent,signedHeaders,Connector,createServer as biliServer} from '../bili_live/connector.mjs';
 import {MusicService,createServer} from '../music/service.mjs';
 const facts={public_models:[{name:'MiniMax M78',points:7171,accepted:503},{name:'GPT-6',points:6000,accepted:402},{name:'DeepSeek',points:1000,accepted:80}],public_providers:[]};
@@ -116,4 +117,57 @@ test('open-live start, authentication, heartbeat registration and end carry sign
   assert.match(calls[0].url,/\/v2\/app\/start$/);assert.equal(JSON.parse(calls[0].body).app_id,123);assert.ok(calls[0].headers.Authorization);
   await c.disconnect();assert.match(calls.at(-1).url,/\/v2\/app\/end$/);assert.equal(JSON.parse(calls.at(-1).body).game_id,'game-123');
  }finally{await c.disconnect();globalThis.fetch=oldFetch;globalThis.WebSocket=oldWS;}
+});
+test('mint-filter safety lexicon blocks ads/unsafe text, sanitizes nicknames, filters water/dup/rate spam',async()=>{
+ assert.ok(safetyStats().words>1000);
+ assert.equal(checkUnsafe('哥德巴赫猜想目前进度如何').unsafe,false);
+ assert.equal(checkUnsafe('加微信abc12345刷单日结').unsafe,true);
+ assert.equal(sanitizeNickname('加V刷单123456'),'热心观众');
+ assert.equal(sanitizeNickname('数学爱好者'),'数学爱好者');
+ assert.equal(isWaterDanmaku('666666'),true);
+ assert.equal(isWaterDanmaku('哈哈哈'),true);
+ assert.equal(isWaterDanmaku('你好'),false);
+ const old=globalThis.fetch,sent=[];
+ globalThis.fetch=async(url,options)=>{sent.push(JSON.parse(options.body));return {ok:true,json:async()=>({ok:true})};};
+ try {
+  const c=new Connector();
+  for(const e of [
+   {type:'chat',user:'U1',uid:'1',text:'666666'},
+   {type:'chat',user:'U2',uid:'2',text:'加微信abc12345刷单'},
+   {type:'chat',user:'U3',uid:'3',text:'请问拉普拉斯是谁'},
+   {type:'chat',user:'U4',uid:'4',text:'请问拉普拉斯是谁'},
+   {type:'chat',user:'U3',uid:'3',text:'第二个刷屏问题'},
+   {type:'sc',user:'U3',uid:'3',text:'SC不受普通冷却限制'},
+  ]) c.route(e);
+  await Promise.all([c.delivery,c.musicDelivery]);
+  assert.equal(sent.length,2);
+  assert.equal(sent[0].text,'请问拉普拉斯是谁');
+  assert.equal(sent[1].text,'SC不受普通冷却限制');
+  assert.equal(c.state.filtered.water,1);
+  assert.equal(c.state.filtered.unsafe,1);
+  assert.equal(c.state.filtered.dup,1);
+  assert.equal(c.state.filtered.rate,1);
+ }finally{globalThis.fetch=old;}
+});
+test('music anti-abuse: duration cap, online dedupe, unsafe query block, and 3-vote skip',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'goldbach-music-safe-'));
+ const f1=path.join(dir,'a.wav');fs.writeFileSync(f1,Buffer.alloc(256,1));
+ const music=new MusicService({
+  playlist:dir,cache:path.join(dir,'cache'),notify:false,
+  resolver:async(b)=>({id:'id-'+b.query,title:b.query,artist:'歌手',platform:'qq',duration:b.query==='超长歌'?600:200,file:f1,mime:'audio/wav'}),
+ });
+ const server=createServer(music);t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const call=(route,body)=>request(server,'/api/music/'+route,body);
+ assert.equal((await call('request',{query:'加微信abc12345刷单',user:'U1'})).status,400);
+ assert.equal((await call('request',{query:'超长歌',user:'U1'})).status,400);
+ assert.equal((await call('request',{query:'晴天',user:'点歌人',user_id:'owner'})).status,200);
+ assert.equal((await call('request',{query:'晴天',user:'路人A',user_id:'v1'})).status,400);
+ assert.equal((await call('request',{query:'稻香',user:'路人B',user_id:'v2'})).status,200);
+ // Others voting skip requires 3 distinct votes
+ const vote1=(await call('skip',{user:'路人1',user_id:'s1'})).data;
+ assert.equal(vote1.voted,true);assert.equal(vote1.votes,1);assert.equal(vote1.current.title,'晴天');
+ const vote2=(await call('skip',{user:'路人2',user_id:'s2'})).data;
+ assert.equal(vote2.voted,true);assert.equal(vote2.votes,2);assert.equal(vote2.current.title,'晴天');
+ const vote3=(await call('skip',{user:'路人3',user_id:'s3'})).data;
+ assert.equal(vote3.voted,undefined);assert.equal(vote3.current.title,'稻香');
 });

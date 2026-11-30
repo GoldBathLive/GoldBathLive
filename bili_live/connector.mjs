@@ -4,7 +4,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inflateSync,brotliDecompressSync} from 'node:zlib';
 import {createHash,createHmac,randomUUID} from 'node:crypto';
+import {LRUCache} from 'lru-cache';
+import {RateLimiterMemory} from 'rate-limiter-flexible';
 import {readJSON,send,post} from '../tools/service-utils.mjs';
+import {checkUnsafe,sanitizeNickname,isWaterDanmaku,safetyStats} from '../tools/safety.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const CONFIG=process.env.BILI_CONFIG||path.join(ROOT,'bili_config.json');
 const MAIN=process.env.GOLDBACH_LOCAL_URL||'http://127.0.0.1:8787';
@@ -54,10 +57,12 @@ export class Connector {
   constructor() {
     this.config={mode:'room',room_id:'',sessdata:'',auth_code:'',app_id:'',access_key_id:'',access_key_secret:''};
     try {Object.assign(this.config,JSON.parse(fs.readFileSync(CONFIG)));}catch {}
-    this.state={connected:false,connecting:false,counts:{chat:0,gift:0,follow:0,sc:0},error:'',retries:0};this.generation=0;this.wanted=false;this.timers=[];
+    this.state={connected:false,connecting:false,counts:{chat:0,gift:0,follow:0,sc:0},filtered:{unsafe:0,water:0,rate:0,dup:0},error:'',retries:0};this.generation=0;this.wanted=false;this.timers=[];
     this.delivery=Promise.resolve();this.musicDelivery=Promise.resolve();this.pending=0;
+    this.chatLimiter=new RateLimiterMemory({points:1,duration:20});
+    this.recentChat=new LRUCache({max:200,ttl:15000});
   }
-  status() {return {...this.state,mode:this.config.mode,room_id:this.config.room_id,configured:Object.fromEntries(['sessdata','auth_code','app_id','access_key_id','access_key_secret'].map(k=>[k,Boolean(this.config[k])]))};}
+  status() {return {...this.state,safety:safetyStats(),mode:this.config.mode,room_id:this.config.room_id,configured:Object.fromEntries(['sessdata','auth_code','app_id','access_key_id','access_key_secret'].map(k=>[k,Boolean(this.config[k])]))};}
   async api(endpoint,body) {
     const raw=JSON.stringify(body);
     const res=await fetch('https://live-open.biliapi.com'+endpoint,{method:'POST',headers:signedHeaders(raw,this.config),body:raw,signal:AbortSignal.timeout(12000)});
@@ -134,13 +139,32 @@ export class Connector {
   route(event) {
     this.state.counts[event.type]=(this.state.counts[event.type]||0)+1;
     if(this.pending>=100){this.state.error='事件队列繁忙';return;}
-    this.pending++;
+    const safeUser=sanitizeNickname(event.user,'热心观众');
     const text=String(event.text||'').trim();
-    const lane=event.type==='chat'&&(/^#?点歌\s+/.test(text)||/^#?切歌$/.test(text))?'musicDelivery':'delivery';
+    const isSongCmd=event.type==='chat'&&(/^#?点歌\s+/.test(text)||/^#?切歌$/.test(text));
+    if((event.type==='chat'||event.type==='sc')&&checkUnsafe(text).unsafe){
+      this.state.filtered.unsafe++;
+      return;
+    }
+    if(event.type==='chat'&&!isSongCmd){
+      if(isWaterDanmaku(text)){this.state.filtered.water++;return;}
+      const normKey=text.toLowerCase().replace(/\s+/g,'');
+      if(this.recentChat.has(normKey)){this.state.filtered.dup++;return;}
+      this.recentChat.set(normKey,true);
+    }
+    const cleanEvent={...event,user:safeUser,text};
+    this.pending++;
+    const lane=isSongCmd?'musicDelivery':'delivery';
     this[lane]=this[lane].then(async()=>{
-      if(event.type==='chat'&&/^#?点歌\s+/.test(text)) await post(MAIN+'/api/music/request',{query:text.replace(/^#?点歌\s+/,''),user:event.user,user_id:event.uid});
-      else if(event.type==='chat'&&/^#?切歌$/.test(text)) await post(MAIN+'/api/music/skip',{user:event.user,user_id:event.uid});
-      else await post(MAIN+'/api/event',{...event,type:event.type==='sc'?'chat':event.type});
+      if(event.type==='chat'&&/^#?点歌\s+/.test(text)) await post(MAIN+'/api/music/request',{query:text.replace(/^#?点歌\s+/,''),user:safeUser,user_id:event.uid});
+      else if(event.type==='chat'&&/^#?切歌$/.test(text)) await post(MAIN+'/api/music/skip',{user:safeUser,user_id:event.uid});
+      else {
+        if(event.type==='chat'){
+          const key=String(event.uid||safeUser).slice(0,64);
+          try {await this.chatLimiter.consume(key);}catch {this.state.filtered.rate++;return;}
+        }
+        await post(MAIN+'/api/event',{...cleanEvent,type:event.type==='sc'?'chat':event.type});
+      }
     }).catch(()=>{this.state.error='本地事件投递失败或点歌请求被拒绝';}).finally(()=>this.pending--);
   }
 }
@@ -153,7 +177,7 @@ export function createServer(connector=new Connector()) {
    send(res,404,{error:'not found'});
  }catch {send(res,400,{ok:false,error:'连接参数无效，请检查配置'});}});
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+if(process.env.GOLDBACH_AUTORUN==='1'||(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))) {
  const connector=new Connector();
  if(connector.config.room_id || connector.config.mode==='open_live'&&connector.config.auth_code) void connector.connect().catch(()=>{});
  createServer(connector).listen(Number(process.env.BILI_PORT||8794),'127.0.0.1',()=>console.log('[bili] connector ready'));

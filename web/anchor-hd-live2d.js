@@ -64,7 +64,11 @@
   });
 
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+    if (last && now - last < 31) {
+      requestAnimationFrame(frame);
+      return;
+    }
+    const dt = Math.min(0.05, (now - last) / 1000 || 0.033);
     last = now;
 
     // 1. Natural relaxed eye blink (3.4–6.6s, occasional double-blink, 155ms curve)

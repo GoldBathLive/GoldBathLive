@@ -17,6 +17,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { LRUCache } from 'lru-cache';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,14 +26,23 @@ const DEFAULT_VOICE = process.env.TTS_VOICE || 'zh-CN-XiaoxiaoNeural';
 const FORMAT = OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3;
 const MAX_CHARS = 400;
 const TIMEOUT_MS = 12000;
-const CACHE_LIMIT = 120;
+const CACHE_LIMIT = 500;
+const CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const DISK_CACHE_DIR = process.env.TTS_CACHE_DIR || path.resolve(__dirname, '../cache/tts');
+const DISK_CACHE_MAX_BYTES = Number(process.env.TTS_DISK_CACHE_MAX_MB || 500) * 1024 * 1024;
 const CONFIG_PATH = process.env.TTS_CONFIG_PATH || path.join(__dirname, 'tts_config.json');
 
 const DEFAULT_INSTRUCTION = '温柔知性、专业克制、咬字清晰、自然亲切的数学科普直播女主播语气';
 const DEFAULT_VOICE_PROMPT = '温柔知性、清澈柔和的年轻中文女主播声音，语速适中，咬字清晰有学术气质，带一点点亲切微笑感，适合数学科普与AI协作演播室直播。';
 const DEFAULT_PREVIEW_TEXT = '大家好，我是拉普拉斯，欢迎来到哥德巴赫猜想协作演播室，一起交给 Lean 4 逐行较真。';
 
-const audioCache = new Map();
+const audioCache = new LRUCache({
+  max: CACHE_LIMIT,
+  maxSize: CACHE_MAX_BYTES,
+  sizeCalculation: buf => Math.max(1, buf?.length || 1),
+});
+let diskWrites = 0;
+try { fs.mkdirSync(DISK_CACHE_DIR, { recursive: true }); } catch (_) {}
 const clients = new Map(); // voice -> { tts, lastUsed }
 let queueTail = Promise.resolve();
 let pendingCount = 0;
@@ -95,21 +105,61 @@ function publicConfig() {
   };
 }
 
+function diskPath(key) {
+  const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
+  return path.join(DISK_CACHE_DIR, `${hash}.mp3`);
+}
+
+function pruneDiskCache() {
+  try {
+    const entries = fs.readdirSync(DISK_CACHE_DIR)
+      .filter(f => f.endsWith('.mp3'))
+      .map(f => {
+        const p = path.join(DISK_CACHE_DIR, f);
+        try {
+          const st = fs.statSync(p);
+          return { p, size: st.size, mtime: st.mtimeMs };
+        } catch (_) { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.mtime - b.mtime);
+    let total = entries.reduce((s, e) => s + e.size, 0);
+    for (const e of entries) {
+      if (total <= DISK_CACHE_MAX_BYTES) break;
+      try { fs.unlinkSync(e.p); total -= e.size; } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 function cacheGet(key) {
-  if (!audioCache.has(key)) return null;
-  const val = audioCache.get(key);
-  audioCache.delete(key);
-  audioCache.set(key, val);
-  return val;
+  const mem = audioCache.get(key);
+  if (mem) return mem;
+  const p = diskPath(key);
+  try {
+    if (fs.existsSync(p)) {
+      const buf = fs.readFileSync(p);
+      if (buf.length > 128) {
+        const now = new Date();
+        try { fs.utimesSync(p, now, now); } catch (_) {}
+        audioCache.set(key, buf);
+        return buf;
+      }
+    }
+  } catch (_) {}
+  return null;
 }
 
 function cacheSet(key, buf) {
-  audioCache.delete(key);
+  if (!buf || !buf.length) return;
   audioCache.set(key, buf);
-  while (audioCache.size > CACHE_LIMIT) {
-    const oldest = audioCache.keys().next().value;
-    audioCache.delete(oldest);
-  }
+  try {
+    fs.mkdirSync(DISK_CACHE_DIR, { recursive: true });
+    const p = diskPath(key);
+    const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, p);
+    if (++diskWrites % 40 === 0) pruneDiskCache();
+  } catch (_) {}
 }
 
 function dropClient(voice) {

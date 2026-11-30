@@ -1,0 +1,17 @@
+{
+  "name": "goldbach-live",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Goldbach Open Conjecture Platform 24H Livestream Studio",
+  "scripts": {
+    "test": "node --test --test-isolation=none tests/upgrades.test.mjs tests/player.test.mjs && python3 -m unittest discover -s tests -p 'test_*.py'",
+    "pm2:start": "pm2 start ecosystem.config.cjs",
+    "pm2:status": "pm2 status",
+    "pm2:logs": "pm2 logs"
+  },
+  "dependencies": {
+    "@q78kg/mint-filter": "^1.0.0",
+    "lru-cache": "^11.0.0",
+    "rate-limiter-flexible": "^5.0.0"
+  }
+}

@@ -1,0 +1,2 @@
+# 自定义直播间屏蔽词（每行一个，支持 # 注释）
+# 基础中文敏感词库已自动加载自 vendor/sensitive-stop-words (fwwdn/sensitive-stop-words)

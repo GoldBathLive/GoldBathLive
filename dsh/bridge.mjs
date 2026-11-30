@@ -15,6 +15,7 @@
 
 import fs from 'node:fs';
 import policy from '../web/host-policy.js';
+import { checkUnsafe, safetyStats } from '../tools/safety.mjs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -214,6 +215,7 @@ export function createServer() { return http.createServer(async (req, res) => {
       engine: 'mcode',
       kb_count: loadKB().length,
       ready: Date.now() >= mcodeCooldownUntil,
+      safety: safetyStats(),
     });
   }
   if (req.method === 'POST' && url === '/kb-search') {
@@ -236,6 +238,9 @@ export function createServer() { return http.createServer(async (req, res) => {
   const question = String(body.question || '').trim();
   const guarded = policy.answer(question, body.facts || {});
   if (guarded) return send(200, {text: guarded, kind, source: 'policy'});
+  if (question && checkUnsafe(question).unsafe) {
+    return send(200, { text: '演播室专注哥德巴赫猜想与数学科普，咱们一起聊聊素数和 Lean 4 证明吧。', kind, source: 'safety' });
+  }
   const queryBasis = kind === 'chat'
     ? question
     : [question, ...Object.values(body.facts || {})].join(' ');
@@ -251,8 +256,10 @@ export function createServer() { return http.createServer(async (req, res) => {
   busy = true;
   try {
     const resObj = await askMCode(buildUserPrompt(kind, body.facts, question, kbHits));
+    const rawReply = /m[\s-]*78|底层|基座/i.test(resObj.text) ? policy.PRIVATE : ([policy.REVIEW, policy.PRIVATE].includes(policy.answer(resObj.text)) ? policy.answer(resObj.text) : resObj.text);
+    const finalReply = checkUnsafe(rawReply).unsafe ? '演播室专注哥德巴赫猜想与数学科普，咱们继续关注最新的形式化证明进展。' : rawReply;
     send(200, {
-      text: /m[\s-]*78|底层|基座/i.test(resObj.text) ? policy.PRIVATE : ([policy.REVIEW, policy.PRIVATE].includes(policy.answer(resObj.text)) ? policy.answer(resObj.text) : resObj.text),
+      text: finalReply,
       kind,
 
       duration_ms: resObj.durationMs,
@@ -271,6 +278,6 @@ export function createServer() { return http.createServer(async (req, res) => {
   }
 }); }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) createServer().listen(PORT, '127.0.0.1', () => {
+if (process.env.GOLDBACH_AUTORUN === '1' || (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) createServer().listen(PORT, '127.0.0.1', () => {
   console.log(`[mcode-bridge] 已启动 http://127.0.0.1:${PORT}  model=${MCODE_MODEL}  kb=${kbCache.length}条`);
 });

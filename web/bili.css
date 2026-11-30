@@ -26,18 +26,17 @@ body {
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  /* Soft warm-parchment optical mask: calms busy compass/grid/integral lines behind foreground data & models while preserving warm studio edges */
+  /* Soft warm-parchment optical mask (zero per-frame blur cost): calms busy compass/grid/integral lines behind foreground data & models while preserving warm studio edges */
   background:
     linear-gradient(
       90deg,
-      rgba(245, 240, 231, 0.18) 0%,
-      rgba(246, 241, 232, 0.44) 32%,
-      rgba(248, 243, 234, 0.64) 60%,
-      rgba(249, 244, 235, 0.78) 82%,
-      rgba(246, 241, 232, 0.62) 100%
+      rgba(245, 240, 231, 0.20) 0%,
+      rgba(246, 241, 232, 0.48) 32%,
+      rgba(248, 243, 234, 0.68) 60%,
+      rgba(249, 244, 235, 0.82) 82%,
+      rgba(246, 241, 232, 0.66) 100%
     ),
-    radial-gradient(ellipse 68% 76% at 76% 48%, rgba(250, 246, 238, 0.56), transparent 78%);
-  backdrop-filter: blur(1.6px);
+    radial-gradient(ellipse 68% 76% at 76% 48%, rgba(250, 246, 238, 0.62), transparent 78%);
 }
 .header { z-index: 6; }
 .content { z-index: 6; }
@@ -347,8 +346,7 @@ body {
   inset: -12px -18px -10px -16px;
   z-index: -1;
   border-radius: 16px;
-  background: rgba(250, 246, 238, 0.52);
-  backdrop-filter: blur(2.5px);
+  background: rgba(250, 246, 238, 0.64);
   pointer-events: none;
 }
 .ranking-heading {

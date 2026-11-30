@@ -143,11 +143,117 @@
     return true;
   }
 
+  const canStreamMSE = () =>
+    typeof MediaSource === 'function'
+    && typeof MediaSource.isTypeSupported === 'function'
+    && MediaSource.isTypeSupported('audio/mpeg');
+
+  function prefetch(text) {
+    if (!state.enabled || state.muted || !text) return;
+    fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice: state.voice, rate: state.rate }),
+    }).catch(() => {});
+  }
+
+  async function playStreamingMSE(text, meta, token) {
+    const controller = new AbortController();
+    requestController = controller;
+    const timer = setTimeout(() => controller.abort(), 14000);
+    const qs = new URLSearchParams({ text, voice: state.voice, rate: state.rate });
+    let response;
+    try {
+      response = await fetch(`/api/tts-stream?${qs.toString()}`, { signal: controller.signal, cache: 'no-store' });
+      if (!response.ok || !response.body) throw new Error(`TTS stream ${response.status}`);
+    } catch (e) {
+      clearTimeout(timer);
+      if (requestController === controller) requestController = null;
+      throw e;
+    }
+
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    clearTimeout(timer);
+    if (token !== generation) { try { reader.cancel(); } catch (_) {} return false; }
+    if (first.done || !first.value?.byteLength) {
+      if (requestController === controller) requestController = null;
+      throw new Error('Empty TTS stream');
+    }
+
+    const mediaSource = new MediaSource();
+    blobURL = URL.createObjectURL(mediaSource);
+    const audio = new Audio(blobURL);
+    current = audio;
+
+    let startedPlaying = false;
+    audio.onplaying = () => {
+      if (startedPlaying) return;
+      startedPlaying = true;
+      started(text, meta, token, true);
+    };
+    audio.onended = () => finish(token);
+    audio.onerror = () => {
+      if (token === generation) {
+        releaseAudio();
+        playCaptionFallback(text, token, 'error', meta);
+      }
+    };
+
+    const queue = [first.value];
+    let streamDone = false;
+    mediaSource.addEventListener('sourceopen', () => {
+      if (token !== generation || mediaSource.readyState !== 'open') return;
+      let sb;
+      try { sb = mediaSource.addSourceBuffer('audio/mpeg'); } catch (_) { return; }
+      const pump = () => {
+        if (token !== generation || sb.updating) return;
+        if (queue.length) {
+          try { sb.appendBuffer(queue.shift()); } catch (_) {}
+        } else if (streamDone && mediaSource.readyState === 'open') {
+          try { mediaSource.endOfStream(); } catch (_) {}
+        }
+      };
+      sb.addEventListener('updateend', pump);
+      pump();
+      (async () => {
+        try {
+          while (token === generation) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value?.byteLength) {
+              queue.push(value);
+              pump();
+            }
+          }
+        } catch (_) {
+        } finally {
+          streamDone = true;
+          if (requestController === controller) requestController = null;
+          pump();
+        }
+      })();
+    }, { once: true });
+
+    await audio.play();
+    return token === generation;
+  }
+
   async function say(text, meta = {}) {
     if (!state.enabled || !text) return false;
     stop();
     const token = generation;
     if (state.muted) return playCaptionFallback(text, token, 'muted', meta);
+    if (state.stream !== false && canStreamMSE()) {
+      try {
+        const ok = await playStreamingMSE(text, meta, token);
+        if (ok || token !== generation) return ok;
+      } catch (err) {
+        if (token !== generation) return false;
+        releaseAudio();
+        if (err?.name === 'NotAllowedError') return playCaptionFallback(text, token, 'autoplay', meta);
+      }
+    }
     let bytes;
     try { bytes = await fetchMP3(text, token); }
     catch (_) { return token === generation ? speechFallback(text, meta, token) : false; }
@@ -203,6 +309,7 @@
 
   window.AnchorVoice = {
     say,
+    prefetch,
     stop,
     unlock: unlockAudio,
     configure(patch) { Object.assign(state, patch || {}); },

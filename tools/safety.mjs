@@ -15,6 +15,7 @@ const LEXICON_FILES = [
   '网址.txt',
 ];
 
+const SAFE_SITE_RE = /(?:https?:\/\/)?(?:www\.)?(?:goldbach\.tech|movan\.tech\/goldbach)(?:\/[^\s，。！？]*)?/gi;
 const AD_SPAM_RE = /(?:https?:\/\/|www\.[a-z0-9-]+\.[a-z]{2,}|加[微vV信]|(?:vx|wx|威信|微芯)[:：]?\s*[a-z0-9_-]{5,}|扫码领|刷单|日结兼职|代刷|博彩|赌博|裸聊|约炮|色情网站)/i;
 const WATER_RE = /^(?:[62109hH哈啊哦嗯呵草笑牛妙赞顶冲冲冲!！?？.。,，~～\s]+|(.)\1{2,}|(?:\[[^\]\r\n]{1,10}\]\s*)+)$/;
 
@@ -64,8 +65,9 @@ function normalizeForCheck(text) {
 export function checkUnsafe(text) {
   const raw = String(text || '').trim();
   if (!raw) return { unsafe: false, words: [], reason: '' };
-  if (AD_SPAM_RE.test(raw)) return { unsafe: true, words: ['ad_spam'], reason: '广告/违规链接' };
-  const norm = normalizeForCheck(raw);
+  const stripped = raw.replace(SAFE_SITE_RE, '');
+  if (AD_SPAM_RE.test(stripped)) return { unsafe: true, words: ['ad_spam'], reason: '广告/违规链接' };
+  const norm = normalizeForCheck(stripped);
   if (state.filter) {
     const res = state.filter.filter(norm);
     if (res && Array.isArray(res.words) && res.words.length > 0) {

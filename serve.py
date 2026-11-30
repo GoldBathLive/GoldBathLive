@@ -983,13 +983,39 @@ def make_handler(hub: LiveHub, streamer: StreamManager | None = None):
                     pass
                 out = json.dumps({"ok": True, "event": ev}, ensure_ascii=False).encode("utf-8")
                 return self._send_bytes(200, out, "application/json; charset=utf-8")
-            if parsed.path in ("/api/tts", "/api/anchor-say", "/api/kb-search"):
+            if parsed.path in ("/api/tts", "/api/anchor-say", "/api/anchor-say-stream", "/api/kb-search"):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(min(length, 32768))
                 if parsed.path == "/api/tts":
                     return self._proxy_post(TTS_PORT, "/tts", raw)
                 if parsed.path == "/api/kb-search":
                     return self._proxy_post(DSH_PORT, "/kb-search", raw)
+                if parsed.path == "/api/anchor-say-stream":
+                    conn = http.client.HTTPConnection("127.0.0.1", DSH_PORT, timeout=22.0)
+                    started = False
+                    try:
+                        conn.request("POST", "/say-stream", body=raw, headers={"Content-Type": "application/json"})
+                        resp = conn.getresponse()
+                        self.send_response(resp.status)
+                        started = True
+                        self.send_header("Content-Type", resp.getheader("Content-Type") or "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.end_headers()
+                        while True:
+                            chunk = resp.read(512)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    except Exception:
+                        if not started:
+                            self._send_bytes(503, b'{"error":"stream unavailable"}', "application/json; charset=utf-8")
+                    finally:
+                        conn.close()
+                    return
                 return self._proxy_post(DSH_PORT, "/say", raw)
             if parsed.path != "/api/control":
                 return self._send_bytes(404, b'{"error":"not found"}', "application/json; charset=utf-8")

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import {request} from './http-memory.mjs';
-import {createServer as bridgeServer} from '../dsh/bridge.mjs';
+import {createServer as bridgeServer, buildGeminiThinkingConfig} from '../dsh/bridge.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -202,4 +202,59 @@ test('knowledge base uses www.goldbach.tech for all spoken URLs and answers URL 
  assert.equal(periodic.status,200);
  assert.equal(periodic.data.source,'use_template');
  assert.equal(periodic.data.text,'');
+ for(const q of ['官网网址是多少','怎么参与领题','哥德巴赫猜想是什么','Lean 4 怎么验证']){
+  const fast=await request(server,'/say',{kind:'chat',question:q,facts});
+  assert.equal(fast.status,200,q);
+  assert.equal(fast.data.source,'kb_fast',q);
+  assert.ok(fast.data.text.length>=10,q);
+ }
+ const sse=await request(server,'/say-stream',{kind:'chat',question:'网址是多少',facts});
+ assert.equal(sse.status,200);
+ assert.match(sse.headers['Content-Type']||'',/text\/event-stream/);
+ assert.match(sse.bytes.toString(),/"type":"sentence"[\s\S]*www\.goldbach\.tech/);
+ assert.match(sse.bytes.toString(),/"type":"done"/);
+});
+test('Gemini streaming bridge adapts thinking config per generation, skips thought parts, and hides API key',async()=>{
+ assert.deepEqual(buildGeminiThinkingConfig('gemini-3.5-flash-lite','auto'),{thinkingLevel:'minimal'});
+ assert.deepEqual(buildGeminiThinkingConfig('gemini-4-hydrogen','auto'),{thinkingLevel:'LOW'});
+ assert.deepEqual(buildGeminiThinkingConfig('gemini-4-hydrogen','minimal'),{thinkingLevel:'LOW'});
+ assert.deepEqual(buildGeminiThinkingConfig('gemini-2.5-flash','auto'),{thinkingBudget:0});
+ const oldFetch=globalThis.fetch,oldKey=process.env.GEMINI_API_KEY,oldModel=process.env.GEMINI_MODEL,oldProv=process.env.BRIDGE_PROVIDER;
+ const calls=[];
+ process.env.GEMINI_API_KEY='example-gemini-key';
+ process.env.GEMINI_MODEL='gemini-3.5-flash-lite';
+ process.env.BRIDGE_PROVIDER='gemini';
+ globalThis.fetch=async(url,options)=>{
+  calls.push({url:String(url),headers:options.headers,body:JSON.parse(options.body)});
+  const enc=new TextEncoder();
+  const chunks=[
+   'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"内部思考"}]}}]}\n\n',
+   'data: {"candidates":[{"content":{"parts":[{"text":"欧几里得证明了素数有无穷多个。"}]}}]}\n\n',
+   'data: {"candidates":[{"content":{"parts":[{"text":"欢迎打开 goldbach.tech 一起看证明。"}]}}]}\n\n',
+  ];
+  const body=new ReadableStream({start(c){for(const s of chunks)c.enqueue(enc.encode(s));c.close();}});
+  return {ok:true,status:200,body};
+ };
+ try {
+  const server=bridgeServer();
+  const health=await request(server,'/health');
+  assert.equal(health.data.provider,'gemini');
+  assert.equal(health.data.gemini_configured,true);
+  assert.doesNotMatch(health.bytes.toString(),/example-gemini-key/);
+  const res=await request(server,'/say-stream',{kind:'chat',question:'欧几里得怎么证明素数无穷多',facts});
+  assert.equal(res.status,200);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].headers['x-goog-api-key'],'example-gemini-key');
+  assert.doesNotMatch(calls[0].url,/example-gemini-key/);
+  assert.deepEqual(calls[0].body.generationConfig.thinkingConfig,{thinkingLevel:'minimal'});
+  const raw=res.bytes.toString();
+  assert.doesNotMatch(raw,/内部思考/);
+  assert.match(raw,/欧几里得证明了素数有无穷多个。/);
+  assert.match(raw,/www\.goldbach\.tech/);
+ }finally{
+  globalThis.fetch=oldFetch;
+  if(oldKey===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=oldKey;
+  if(oldModel===undefined)delete process.env.GEMINI_MODEL;else process.env.GEMINI_MODEL=oldModel;
+  if(oldProv===undefined)delete process.env.BRIDGE_PROVIDER;else process.env.BRIDGE_PROVIDER=oldProv;
+ }
 });

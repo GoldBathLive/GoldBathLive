@@ -31,7 +31,7 @@ module.exports = {
       name: 'goldbach-bridge',
       script: 'dsh/bridge.mjs',
       cwd: ROOT,
-      env: { GOLDBACH_AUTORUN: '1' },
+      env: { GOLDBACH_AUTORUN: '1', NODE_USE_ENV_PROXY: '1' },
       autorestart: true,
       restart_delay: 2000,
       max_memory_restart: '384M',

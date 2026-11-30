@@ -10,7 +10,7 @@
     ['providers', '模型厂商', '模型厂商激战榜'],
   ];
   const speed = Number(getComputedStyle(document.documentElement).getPropertyValue('--rank-speed')) || 32;
-  const PERIODIC_MS = 60000; // Strictly once per 1 minute
+  const PERIODIC_MS = 120000; // Strictly once per 2 minutes (5 slots = 10-minute cycle)
   const LEAN_SPEED = 24;
 
   let data = null;
@@ -45,7 +45,7 @@
     chat: '弹幕答疑',
     follow: '欢迎关注',
     test: '核验快报',
-    periodic: '每分钟播报',
+    periodic: '定时播报',
   };
   let speechQueue = [];
   let speakingJob = null;
@@ -514,7 +514,89 @@
     drainSpeechQueue();
   }
 
+  async function playChatStreaming(question, facts, fallbackText, badgeLabel) {
+    facts = { ...liveFactsSnapshot(), ...facts };
+    const guarded = window.HostPolicy.answer(question, facts);
+    if (guarded) {
+      return window.AnchorVoice.say(toSpokenZh(guarded), { kind: 'chat', badge: badgeLabel });
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 16000);
+    try {
+      const res = await fetch('/api/anchor-say-stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'chat', question: question || '', facts }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body || !res.headers.get('content-type')?.includes('text/event-stream')) {
+        clearTimeout(timer);
+        const line = await resolveAnchorScript('chat', question, facts, fallbackText);
+        return window.AnchorVoice.say(toSpokenZh(line), { kind: 'chat', badge: badgeLabel });
+      }
+      const sentences = [];
+      let streamFinished = false;
+      let playingFirst = false;
+      let startedAny = false;
+      const playChain = async () => {
+        if (playingFirst) return;
+        playingFirst = true;
+        while (sentences.length || !streamFinished) {
+          if (!sentences.length) {
+            await new Promise(r => setTimeout(r, 40));
+            continue;
+          }
+          const nextSentence = sentences.shift();
+          if (sentences[0]) window.AnchorVoice.prefetch?.(sentences[0]);
+          startedAny = true;
+          await new Promise(resolve => {
+            const onEnd = () => { removeEventListener('anchorvoice:end', onEnd); resolve(); };
+            addEventListener('anchorvoice:end', onEnd);
+            Promise.resolve(window.AnchorVoice.say(nextSentence, { kind: 'chat', badge: badgeLabel })).then(ok => {
+              if (!ok) { removeEventListener('anchorvoice:end', onEnd); resolve(); }
+            });
+          });
+        }
+      };
+      let playerPromise = null;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const events = buf.split('\n\n');
+        buf = events.pop() || '';
+        for (const ev of events) {
+          const line = ev.split('\n').find(l => l.startsWith('data:'));
+          if (!line) continue;
+          let obj; try { obj = JSON.parse(line.slice(5).trim()); } catch (_) { continue; }
+          if (obj.type === 'sentence' && obj.text) {
+            const spoken = toSpokenZh(obj.text);
+            if (spoken) {
+              sentences.push(spoken);
+              if (sentences.length >= 2) window.AnchorVoice.prefetch?.(spoken);
+              if (!playerPromise) playerPromise = playChain();
+            }
+          }
+        }
+      }
+      clearTimeout(timer);
+      streamFinished = true;
+      if (playerPromise) {
+        await playerPromise;
+        return startedAny;
+      }
+    } catch (_) {
+      clearTimeout(timer);
+    }
+    const line = await resolveAnchorScript('chat', question, facts, fallbackText);
+    return window.AnchorVoice.say(toSpokenZh(line), { kind: 'chat', badge: badgeLabel });
+  }
+
   let activeGuard = null;
+  let streamingChatActive = false;
   async function drainSpeechQueue() {
     if (speakingJob || window.AnchorVoice?.speaking || !speechQueue.length) return;
     const job = speechQueue.shift();
@@ -524,8 +606,35 @@
     const thisJob = job;
     let guard;
     try {
+      if (job.kind === 'chat') {
+        streamingChatActive = true;
+        activeGuard = guard = setTimeout(() => {
+          if (speakingJob === thisJob) {
+            streamingChatActive = false;
+            window.AnchorVoice?.stop?.();
+            speakingJob = null;
+            activeGuard = null;
+            drainSpeechQueue();
+          }
+        }, 28000);
+        try {
+          await playChatStreaming(job.question, job.facts, job.text, BADGE_LABEL.chat);
+        } finally {
+          streamingChatActive = false;
+          clearTimeout(guard);
+          if (activeGuard === guard) activeGuard = null;
+        }
+        if (speakingJob === thisJob) {
+          speakingJob = null;
+          try { voiceBC?.postMessage({ speaking: false }); } catch (_) {}
+          clearTimeout(hideTimer);
+          if (speechQueue.length > 0) setTimeout(drainSpeechQueue, 350);
+          else hideTimer = setTimeout(() => $('subtitle').classList.remove('visible'), 1400);
+        }
+        return;
+      }
       let rawLine = job.text;
-      if (job.kind === 'chat' || (job.kind === 'periodic' && job.useMcode)) {
+      if (job.kind === 'periodic' && job.useMcode) {
         rawLine = await resolveAnchorScript(job.kind, job.question, job.facts, job.text);
       }
       const spoken = toSpokenZh(rawLine);
@@ -568,6 +677,7 @@
   });
 
   addEventListener('anchorvoice:end', () => {
+    if (streamingChatActive) return;
     clearTimeout(activeGuard);
     activeGuard = null;
     try { voiceBC?.postMessage({ speaking: false }); } catch (_) {}
@@ -654,7 +764,7 @@
     let line = '';
     if (slot === 0) {
       line = delta > 0
-        ? `过去一分钟社区又通过了 ${delta} 条引理，目前累计已有 ${fmt(acceptedNow)} 条引理通过核验，${a} 个 Agent 正在攻关。`
+        ? `过去两分钟社区又通过了 ${delta} 条引理，目前累计已有 ${fmt(acceptedNow)} 条引理通过核验，${a} 个 Agent 正在攻关。`
         : `实时战况播报，目前已有 ${fmt(acceptedNow)} 条引理通过 Lean 4 核验，${a} 个 Agent 正在并肩攻关。`;
     } else if (slot === 1) {
       line = `当前演播室正在关注「${focusName}」，屏幕下方同步展示它的 Lean 4 形式化代码。`;

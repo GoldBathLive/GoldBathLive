@@ -149,25 +149,42 @@ test('mint-filter safety lexicon blocks ads/unsafe text, sanitizes nicknames, fi
   assert.equal(c.state.filtered.rate,1);
  }finally{globalThis.fetch=old;}
 });
-test('music anti-abuse: duration cap, online dedupe, unsafe query block, and 3-vote skip',async t=>{
+test('music anti-abuse: duration cap, online dedupe, unsafe query block, FIFO concurrency, masked UID and 3-vote skip',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'goldbach-music-safe-'));
  const f1=path.join(dir,'a.wav');fs.writeFileSync(f1,Buffer.alloc(256,1));
  const music=new MusicService({
   playlist:dir,cache:path.join(dir,'cache'),notify:false,
-  resolver:async(b)=>({id:'id-'+b.query,title:b.query,artist:'歌手',platform:'qq',duration:b.query==='超长歌'?600:200,file:f1,mime:'audio/wav'}),
+  resolver:async(b)=>{
+   if(b.query==='慢歌') await new Promise(r=>setTimeout(r,50));
+   if(b.query==='快歌') await new Promise(r=>setTimeout(r,5));
+   const dur=b.query==='超长歌'?720:(b.query==='七分名曲'?427:200);
+   return {id:'id-'+b.query,title:b.query,artist:'歌手',platform:'qq',duration:dur,file:f1,mime:'audio/wav'};
+  },
  });
  const server=createServer(music);t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const call=(route,body)=>request(server,'/api/music/'+route,body);
  assert.equal((await call('request',{query:'加微信abc12345刷单',user:'U1'})).status,400);
  assert.equal((await call('request',{query:'超长歌',user:'U1'})).status,400);
- assert.equal((await call('request',{query:'晴天',user:'点歌人',user_id:'owner'})).status,200);
- assert.equal((await call('request',{query:'晴天',user:'路人A',user_id:'v1'})).status,400);
- assert.equal((await call('request',{query:'稻香',user:'路人B',user_id:'v2'})).status,200);
+ // Concurrent requests preserve strict arrival (FIFO) order even when 2nd finishes resolving faster
+ const [slowRes,fastRes]=await Promise.all([
+  call('request',{query:'慢歌',user:'先来',user_id:'first'}),
+  call('request',{query:'快歌',user:'后来',user_id:'second'}),
+ ]);
+ assert.equal(slowRes.status,200);assert.equal(slowRes.data.position,0);
+ assert.equal(fastRes.status,200);assert.equal(fastRes.data.position,1);
+ assert.equal((await call('state')).data.current.title,'慢歌');
+ // 7-minute classic song (427s <= 600s) is accepted; duplicate online song is rejected
+ assert.equal((await call('request',{query:'七分名曲',user:'一***',user_id:''})).status,200);
+ assert.equal((await call('request',{query:'慢歌',user:'路人A',user_id:'v1'})).status,400);
  // Others voting skip requires 3 distinct votes
  const vote1=(await call('skip',{user:'路人1',user_id:'s1'})).data;
- assert.equal(vote1.voted,true);assert.equal(vote1.votes,1);assert.equal(vote1.current.title,'晴天');
+ assert.equal(vote1.voted,true);assert.equal(vote1.votes,1);assert.equal(vote1.current.title,'慢歌');
  const vote2=(await call('skip',{user:'路人2',user_id:'s2'})).data;
- assert.equal(vote2.voted,true);assert.equal(vote2.votes,2);assert.equal(vote2.current.title,'晴天');
+ assert.equal(vote2.voted,true);assert.equal(vote2.votes,2);assert.equal(vote2.current.title,'慢歌');
  const vote3=(await call('skip',{user:'路人3',user_id:'s3'})).data;
- assert.equal(vote3.voted,undefined);assert.equal(vote3.current.title,'稻香');
+ assert.equal(vote3.voted,undefined);assert.equal(vote3.current.title,'快歌');
+ // Masked viewer ('一***') cannot insta-skip another masked viewer's song without 3 votes
+ await call('skip',{}); // advance to '七分名曲' requested by masked '一***'
+ const maskedSkip=(await call('skip',{user:'一***',user_id:''})).data;
+ assert.equal(maskedSkip.voted,true);assert.equal(maskedSkip.current.title,'七分名曲');
 });

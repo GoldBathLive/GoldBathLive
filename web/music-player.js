@@ -21,8 +21,10 @@
     set('music-title',song?`《${song.title}》`:'等待点歌');
     set('music-time',`${time(audio.currentTime)} / ${time(audio.duration||song?.duration||0)}`);
     const who=String(song?.user||'歌单').replace(/^QQ/i,'');
-    const detail=song?`${song.artist||'未知歌手'} · 点歌 @${who}${queue.length?` · 下一首：${queue[0].title}`:''}`:'弹幕发「点歌 歌名」即可点歌';
-    set('music-detail',detail);set('music-status',blocked?'点击开声':queue.length?`队列 ${queue.length}`:state?.paused?'已暂停':playing?'播放中':'待点歌');
+    const baseDetail=song?`${song.artist||'未知歌手'} · 点歌 @${who}${queue.length?` · 下一首：${queue[0].title}`:''}`:'弹幕发「点歌 歌名」即可点歌';
+    const detail=state?.notice||baseDetail;
+    const maxQ=Number(state?.max_queue)||15;
+    set('music-detail',detail);set('music-status',blocked?'点击开声':queue.length?`队列 ${queue.length}/${maxQ}`:state?.paused?'已暂停':playing?'播放中':'待点歌');
     const fill=el('music-progress-fill'),duration=audio.duration||song?.duration||0;
     if(fill?.style)fill.style.width=`${duration?Math.min(100,Math.max(0,(audio.currentTime||0)/duration*100)):0}%`;
     const speaker=el('music-speaker');if(speaker&&speaker!==badge){speaker.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5Z"/>${audio.muted?'<path d="m16 9 6 6m0-6-6 6"/>':'<path d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>'}</svg>`;speaker.setAttribute('aria-label',audio.muted?'取消静音':'静音音乐');}

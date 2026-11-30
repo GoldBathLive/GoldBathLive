@@ -13,21 +13,32 @@ const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const MIME={'.mp3':'audio/mpeg','.ogg':'audio/ogg','.m4a':'audio/mp4','.wav':'audio/wav','.aac':'audio/aac','.webm':'audio/webm'};
 const MAIN=process.env.GOLDBACH_LOCAL_URL||'http://127.0.0.1:8787';
 const QQMUSIC_API=(process.env.QQMUSIC_API||'http://127.0.0.1:3300').replace(/\/$/,'');
-const MAX_DURATION_SEC=Number(process.env.MUSIC_MAX_DURATION_SEC||360);
+const MAX_QUEUE=Number(process.env.MUSIC_MAX_QUEUE||15);
+const MAX_DURATION_SEC=Number(process.env.MUSIC_MAX_DURATION_SEC||600);
 const MAX_PER_USER=Number(process.env.MUSIC_MAX_PER_USER||2);
+const MAX_PER_USER_MASKED=Number(process.env.MUSIC_MAX_PER_USER_MASKED||4);
 const SKIP_VOTES_REQUIRED=Number(process.env.MUSIC_SKIP_VOTES||3);
 const CACHE_MAX_BYTES=Number(process.env.MUSIC_CACHE_MAX_MB||2048)*1024*1024;
+const isMaskedIdentity=(user,rawUid)=>(!rawUid||String(rawUid)==='0')&&(/\*{2,}$/.test(String(user||''))||user==='观众'||user==='热心观众');
 export class MusicService {
   constructor({playlist=process.env.MUSIC_PLAYLIST||path.join(ROOT,'music/playlist'),cache=process.env.MUSIC_CACHE||path.join(ROOT,'cache/music'),notify=true,resolver=null,qqAutoIdle=null}={}) {
     this.playlist=playlist;this.cache=cache;this.notify=notify;this.resolver=resolver;this.queue=[];this.current=null;this.paused=false;this.volume=.35;this.catalog=new Map();this.pending=0;this.idleIndex=0;this.idleSuppressed=false;this.errors='';
     this.reqLimiter=new RateLimiterMemory({points:1,duration:15});
+    this.maskedReqLimiter=new RateLimiterMemory({points:1,duration:3});
     this.skipLimiter=new RateLimiterMemory({points:1,duration:10});
+    this.maskedSkipLimiter=new RateLimiterMemory({points:1,duration:3});
     this.skipVotes=new LRUCache({max:100,ttl:5*60*1000});
+    this.enqueueChain=Promise.resolve();
+    this.lastNotice=null;
     this.cacheWrites=0;
     this.qqAutoIdle=qqAutoIdle!==null?Boolean(qqAutoIdle):(!resolver&&process.env.QQMUSIC_AUTO_IDLE!=='0');
     this.qqPool=[];this.qqPoolAt=0;this.qqPoolIdx=0;this.qqNextIdle=null;this.qqLoading=false;this.qqRetryAfter=0;this.qqFailStreak=0;
     this.scan();
     this.pruneCache();
+  }
+  setNotice(text) {
+    const clean=String(text||'').trim().slice(0,80);
+    if(clean)this.lastNotice={text:clean,at:Date.now()};
   }
   scan() {
     fs.mkdirSync(this.playlist,{recursive:true});fs.mkdirSync(this.cache,{recursive:true});
@@ -191,11 +202,12 @@ export class MusicService {
   state() {
     if(!this.current)this.advance();
     else if(this.qqAutoIdle&&!this.queue.length&&!this.qqNextIdle)this.ensureQQIdle();
-    return {ok:true,current:this.publicSong(this.current),queue:this.queue.map(s=>this.publicSong(s)),paused:this.paused,volume:this.volume,error:this.errors};
+    const notice=this.lastNotice&&(Date.now()-this.lastNotice.at<5000)?this.lastNotice.text:'';
+    return {ok:true,current:this.publicSong(this.current),queue:this.queue.map(s=>this.publicSong(s)),max_queue:MAX_QUEUE,notice,paused:this.paused,volume:this.volume,error:this.errors};
   }
-  async rate(user,kind='request') {
+  async rate(user,kind='request',masked=false) {
     const key=String(user||'anonymous').slice(0,100);
-    const limiter=kind==='skip'?this.skipLimiter:this.reqLimiter;
+    const limiter=kind==='skip'?(masked?this.maskedSkipLimiter:this.skipLimiter):(masked?this.maskedReqLimiter:this.reqLimiter);
     try {await limiter.consume(key);}catch {throw new Error(kind==='skip'?'切歌操作太快啦，请稍后再试':'点歌太快啦，请稍后再试');}
   }
   pruneCache() {
@@ -305,43 +317,60 @@ export class MusicService {
   }
   async request(body) {
     const user=sanitizeNickname(body.user,'观众');
-    const uid=String(body.user_id||user).slice(0,100);
+    const rawUid=body.user_id&&String(body.user_id)!=='0'?String(body.user_id):'';
+    const masked=isMaskedIdentity(user,rawUid);
+    const uid=String(rawUid||user).slice(0,100);
     const rawQuery=String(body.query||body.title||'').trim();
-    if(rawQuery&&checkUnsafe(rawQuery).unsafe)throw new Error('该点歌内容不适合直播间播放');
-    if(this.queue.length+this.pending>=15)throw new Error('歌单已满，最多排队 15 首');
-    const userQueued=this.queue.filter(s=>(s.user_id||s.user)===uid).length;
-    if(userQueued>=MAX_PER_USER)throw new Error(`每位观众同时最多排队 ${MAX_PER_USER} 首，请等播完再点哦`);
-    await this.rate(uid,'request');this.pending++;
-    try {
-      const resolved=await this.resolve(body,AbortSignal.timeout(16000));
-      if(checkUnsafe(`${resolved.title||''} ${resolved.artist||''}`).unsafe)throw new Error('该歌曲名称不适合直播间播放');
-      if(resolved.duration&&Number(resolved.duration)>MAX_DURATION_SEC)throw new Error(`单曲时长不能超过 ${Math.floor(MAX_DURATION_SEC/60)} 分钟哦`);
+    if(rawQuery&&checkUnsafe(rawQuery).unsafe){this.setNotice('点歌未通过：包含不适合直播的内容');throw new Error('该点歌内容不适合直播间播放');}
+    if(this.queue.length+this.pending>=MAX_QUEUE){this.setNotice(`歌单已满，最多排队 ${MAX_QUEUE} 首`);throw new Error(`歌单已满，最多排队 ${MAX_QUEUE} 首`);}
+    try {await this.rate(uid,'request',masked);}catch(e){this.setNotice(e.message);throw e;}
+    this.pending++;
+    // Resolve network audio in parallel, then serialize queue insertion in strict arrival (FIFO) order.
+    const resolvePromise=this.resolve(body,AbortSignal.timeout(16000)).then(song=>({song}),err=>({err}));
+    const task=this.enqueueChain.then(async()=>{
+      const out=await resolvePromise;
+      if(out.err){this.setNotice(`点歌失败：${out.err.message}`);throw out.err;}
+      const resolved=out.song;
+      if(checkUnsafe(`${resolved.title||''} ${resolved.artist||''}`).unsafe){this.setNotice('点歌未通过：歌名不适合直播');throw new Error('该歌曲名称不适合直播间播放');}
+      if(resolved.duration&&Number(resolved.duration)>MAX_DURATION_SEC){const msg=`单曲时长不能超过 ${Math.floor(MAX_DURATION_SEC/60)} 分钟哦`;this.setNotice(`点歌未通过：${msg}`);throw new Error(msg);}
+      if(this.queue.length>=MAX_QUEUE){const msg=`歌单已满，最多排队 ${MAX_QUEUE} 首`;this.setNotice(msg);throw new Error(msg);}
+      const perUserCap=masked?MAX_PER_USER_MASKED:MAX_PER_USER;
+      const userQueued=this.queue.filter(s=>(s.user_id||s.user)===uid).length;
+      if(userQueued>=perUserCap){const msg=`每位观众同时最多排队 ${perUserCap} 首，请等播完再点哦`;this.setNotice(msg);throw new Error(msg);}
       if(resolved.platform){
         const norm=s=>String(s||'').toLowerCase().replace(/\s+/g,'');
         const dup=[this.current,...this.queue].some(s=>s&&!s.idle&&(s.id===resolved.id||(norm(s.title)===norm(resolved.title)&&norm(s.artist)===norm(resolved.artist))));
-        if(dup)throw new Error('这首歌已经在播放或排队中啦');
+        if(dup){this.setNotice('这首歌已经在播放或排队中啦');throw new Error('这首歌已经在播放或排队中啦');}
       }
-      const song={...resolved,user,user_id:uid};
+      const song={...resolved,user,user_id:uid,masked};
       this.catalog.set(song.id,song);this.idleSuppressed=false;
       this.queue.push(song);let position=this.queue.length;
       if(!this.current||this.current.idle){this.advance();position=0;}
+      this.setNotice(position===0?`即将播放：《${song.title}》`:`已入队 #${position}：《${song.title}》`);
       if(this.notify)void post(MAIN+'/api/event',{type:'music',user,text:song.title}).catch(()=>{this.errors='点歌已入队，主播播报服务暂不可用';});
       return {ok:true,song:this.publicSong(song),position};
-    }finally {this.pending--;}
+    });
+    this.enqueueChain=task.catch(()=>{});
+    try {return await task;}finally {this.pending--;}
   }
   async skip(body={}) {
     const hasViewer=Boolean(body.user||body.user_id);
-    const voter=String(body.user_id||body.user||'').slice(0,100);
-    if(hasViewer)await this.rate(voter,'skip');
+    const rawUid=body.user_id&&String(body.user_id)!=='0'?String(body.user_id):'';
+    const masked=isMaskedIdentity(body.user,rawUid);
+    const voter=String(rawUid||body.user||'').slice(0,100);
+    if(hasViewer)await this.rate(voter,'skip',masked);
     if(body.play_id&&body.play_id!==this.current?.play_id)return this.state();
     if(hasViewer&&this.current&&!this.current.idle&&!body.failed){
       const owner=String(this.current.user_id||this.current.user||'');
-      if(owner&&voter!==owner&&String(body.user||'')!==String(this.current.user||'')){
+      const isOwner=!masked&&!this.current.masked&&owner&&(voter===owner||String(body.user||'')===String(this.current.user||''));
+      if(!isOwner){
         const pid=this.current.play_id||this.current.id;
         let voters=this.skipVotes.get(pid);
         if(!voters){voters=new Set();this.skipVotes.set(pid,voters);}
-        voters.add(voter);
+        // For masked viewers without real UID, count each distinct request (cooldown-gated) toward the 3-vote threshold
+        voters.add(masked?`${voter}#${Date.now()}`:voter);
         if(voters.size<SKIP_VOTES_REQUIRED){
+          this.setNotice(`切歌投票 ${voters.size}/${SKIP_VOTES_REQUIRED}（满 ${SKIP_VOTES_REQUIRED} 票切歌）`);
           return {...this.state(),voted:true,votes:voters.size,needed:SKIP_VOTES_REQUIRED};
         }
         this.skipVotes.delete(pid);

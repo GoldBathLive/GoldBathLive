@@ -33,7 +33,7 @@ export function unpack(input,depth=0) {
 }
 export function parseEvent(obj) {
   const cmd=String(obj.cmd||'').split(':')[0],d=obj.data||{};
-  if(cmd==='DANMU_MSG') return {type:'chat',user:String(obj.info?.[2]?.[1]||'观众'),uid:String(obj.info?.[2]?.[0]||''),text:String(obj.info?.[1]||'')};
+  if(cmd==='DANMU_MSG') {const rawUid=obj.info?.[2]?.[0];const uid=rawUid&&String(rawUid)!=='0'?String(rawUid):'';return {type:'chat',user:String(obj.info?.[2]?.[1]||'观众'),uid,text:String(obj.info?.[1]||'')};}
   if(cmd==='LIVE_OPEN_PLATFORM_DM') return {type:'chat',user:d.uname,uid:String(d.open_id||d.uid||''),text:d.msg};
   if(cmd==='SEND_GIFT'||cmd==='LIVE_OPEN_PLATFORM_SEND_GIFT') return {type:'gift',user:d.uname, text:`${d.giftName||d.gift_name||'礼物'} × ${d.num||d.gift_num||1}`};
   if(cmd==='INTERACT_WORD'&&Number(d.msg_type)===2) return {type:'follow',user:d.uname,text:''};

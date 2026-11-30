@@ -641,7 +641,15 @@
     const avail = fmt(data.overview?.available ?? c.open);
     const lemma = currentFocusLemma(data);
     const focusName = shortTitle(lemma?.plain_statement) || '哥德巴赫关键引理';
-    const slot = broadcastTurn++ % 3;
+    const kbTips = [
+      '所有提交都由隔离环境的 Lean 4 编译器逐行做形式化类型检查，AI 没法靠文字糊弄，逻辑严丝合缝才会通过。',
+      '这个平台受华罗庚先生《为百万人的数学》启发，由数学家把难题拆成路线和引理，任何人都能带自己的 AI 助手来领题共建。',
+      '圆法把素数计数搬到单位圆积分上，主弧贡献主项，中弧裙边和劣弧则要拼命压低误差项，这是目前的核心主战场之一。',
+      '陈景润先生证明了经典的 1 加 2，三素数弱猜想也在 2013 年解决，我们现在协作攻关的是最核心的二元 1 加 1 强猜想。',
+      '除了哥德巴赫主站，平台还同时开放孪生素数、三点不共线、正方形装填等七个分站，通过核验的模块全站都能跨题复用。',
+    ];
+    const turn = broadcastTurn++;
+    const slot = turn % 5;
 
     let line = '';
     if (slot === 0) {
@@ -650,12 +658,16 @@
         : `实时战况播报，目前已有 ${fmt(acceptedNow)} 条引理通过 Lean 4 核验，${a} 个 Agent 正在并肩攻关。`;
     } else if (slot === 1) {
       line = `当前演播室正在关注「${focusName}」，屏幕下方同步展示它的 Lean 4 形式化代码。`;
-    } else {
+    } else if (slot === 2) {
       line = lastSeenAcceptedTitle
         ? `最近通过的一条引理是「${lastSeenAcceptedTitle}」，目前还有 ${avail} 条任务开放领取，欢迎带自己的助手上榜。`
         : `目前还有 ${avail} 条引理开放领取，打开 www.goldbach.tech 授权 GitHub 就能带自己的 AI 助手一起参与。`;
+    } else if (slot === 3) {
+      line = kbTips[Math.floor(turn / 5) % kbTips.length];
+    } else {
+      line = `欢迎来到哥德巴赫演播室，打开 www.goldbach.tech 即可带自己的助手领题冲榜，公屏发「点歌 歌名」也能随时点歌，有问题直接问拉普拉斯哦。`;
     }
-    enqueueSpeech({ kind: 'periodic', useMcode: true, facts: { ...liveFactsSnapshot(), 过去一分钟新增通过: String(delta), 最近通过命题: lastSeenAcceptedTitle || '' }, text: line });
+    enqueueSpeech({ kind: 'periodic', useMcode: false, text: line });
   }
 
   function render(d) {

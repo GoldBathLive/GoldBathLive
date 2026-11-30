@@ -198,4 +198,8 @@ test('knowledge base uses www.goldbach.tech for all spoken URLs and answers URL 
  for(const item of kb){
   if(item.spoken) assert.doesNotMatch(item.spoken,/(?<!www\.)goldbach\.tech/i,item.id);
  }
+ const periodic=await request(server,'/say',{kind:'periodic',facts:{已通过引理:'2000'}});
+ assert.equal(periodic.status,200);
+ assert.equal(periodic.data.source,'use_template');
+ assert.equal(periodic.data.text,'');
 });

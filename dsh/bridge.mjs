@@ -25,6 +25,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.DSH_PORT || 8791);
 const MCODE_BIN = process.env.MCODE_BIN || path.join(os.homedir(), '.minimax-code/bin/mcode');
+const MCODE_CWD = process.env.MCODE_CWD || path.join(os.homedir(), '.goldbach-bridge');
+try { fs.mkdirSync(MCODE_CWD, { recursive: true }); } catch (_) {}
 const BRIDGE_CONFIG_PATH = path.join(__dirname, 'bridge_config.json');
 function loadLocalModel() {
   try {
@@ -143,6 +145,7 @@ function askMCode(prompt) {
   return new Promise((resolve, reject) => {
     const args = [
       'exec',
+      '--cwd', MCODE_CWD,
       '--mode', 'lightweight',
       '--max-steps', '1',
       '--permission', 'off',
@@ -155,7 +158,7 @@ function askMCode(prompt) {
     ];
     const child = spawn(MCODE_BIN, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      cwd: path.resolve(__dirname, '..'),
+      cwd: MCODE_CWD,
     });
     let out = '';
     let err = '';
@@ -240,6 +243,7 @@ export function createServer() { return http.createServer(async (req, res) => {
   const question = String(body.question || '').trim();
   const guarded = policy.answer(question, body.facts || {});
   if (guarded) return send(200, {text: guarded, kind, source: 'policy'});
+  if (kind === 'periodic') return send(200, { text: '', kind, source: 'use_template' });
   if (question && checkUnsafe(question).unsafe) {
     return send(200, { text: '演播室专注哥德巴赫猜想与数学科普，咱们一起聊聊素数和 Lean 4 证明吧。', kind, source: 'safety' });
   }

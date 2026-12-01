@@ -33,6 +33,13 @@ const DISK_CACHE_MAX_BYTES = Number(process.env.TTS_DISK_CACHE_MAX_MB || 500) * 
 const CONFIG_PATH = process.env.TTS_CONFIG_PATH || path.join(__dirname, 'tts_config.json');
 
 const DEFAULT_INSTRUCTION = '温柔知性、专业克制、咬字清晰、自然亲切的数学科普直播女主播语气';
+const MOOD_PRESETS = {
+  happy: { instruction: '开心明快、带温柔笑意、真诚亲切的年轻女主播语气', rate: 1.08 },
+  playful: { instruction: '轻松俏皮、带一点可爱幽默感的年轻中文女主播语气', rate: 1.08 },
+  curious: { instruction: '充满好奇心、轻快生动、娓娓道来的数学科普女主播语气', rate: 1.05 },
+  focused: { instruction: '沉稳知性、条理清晰、温柔克制的数学讲解女主播语气', rate: 1.02 },
+  warm: { instruction: DEFAULT_INSTRUCTION, rate: 1.05 },
+};
 const DEFAULT_VOICE_PROMPT = '温柔知性、清澈柔和的年轻中文女主播声音，语速适中，咬字清晰有学术气质，带一点点亲切微笑感，适合数学科普与AI协作演播室直播。';
 const DEFAULT_PREVIEW_TEXT = '大家好，我是拉普拉斯，欢迎来到哥德巴赫猜想协作演播室，一起交给 Lean 4 逐行较真。';
 
@@ -477,12 +484,14 @@ async function designBailianVoice(params = {}) {
   };
 }
 
-async function synthesizeUnified(text, voice, rate, onChunk) {
+async function synthesizeUnified(text, voice, rate, onChunk, mood = '') {
   if (ttsConfig.provider === 'bailian' && ttsConfig.api_key) {
     const hasVoice = Boolean(String(ttsConfig.voice || '').trim()) || !String(ttsConfig.model || '').includes('v3.5');
     if (hasVoice) {
+      const preset = mood && MOOD_PRESETS[String(mood).toLowerCase()];
+      const override = preset ? { instruction: preset.instruction, rate: preset.rate } : null;
       try {
-        return await synthBailian(text, onChunk);
+        return await synthBailian(text, onChunk, override);
       } catch (err) {
         lastError = err?.message || String(err);
         console.error('[tts] 百炼合成失败，回落 Edge-TTS:', lastError);
@@ -606,6 +615,7 @@ const server = http.createServer(async (req, res) => {
     const text = (parsed.searchParams.get('text') || '').trim().slice(0, MAX_CHARS);
     const voice = parsed.searchParams.get('voice') || DEFAULT_VOICE;
     const rate = parsed.searchParams.get('rate') || '+2%';
+    const mood = (parsed.searchParams.get('mood') || '').trim().toLowerCase();
     if (!text) return json(400, { error: 'empty text' });
 
     let headersSent = false;
@@ -621,7 +631,7 @@ const server = http.createServer(async (req, res) => {
           });
         }
         res.write(chunk);
-      });
+      }, mood);
       if (!res.writableEnded) res.end();
     } catch (e) {
       if (!headersSent) {
@@ -638,9 +648,10 @@ const server = http.createServer(async (req, res) => {
     let body;
     try { body = await readJson(req); } catch (_) { return json(400, { error: 'bad json' }); }
     const text = String(body.text || '').trim().slice(0, MAX_CHARS);
+    const mood = String(body.mood || '').trim().toLowerCase();
     if (!text) return json(400, { error: 'empty text' });
     try {
-      const buf = await synthesizeUnified(text, body.voice, body.rate, null);
+      const buf = await synthesizeUnified(text, body.voice, body.rate, null, mood);
       res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
       res.end(buf);
     } catch (e) {

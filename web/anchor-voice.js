@@ -98,15 +98,17 @@
     usingAnalyser = false;
   }
 
-  async function fetchMP3(text, token) {
+  async function fetchMP3(text, token, mood = '') {
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
       requestController = controller;
       const timer = setTimeout(() => controller.abort(), 10000);
       try {
+        const payload = { text, voice: state.voice, rate: state.rate };
+        if (mood) payload.mood = mood;
         const response = await fetch('/api/tts', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, voice: state.voice, rate: state.rate }), signal: controller.signal,
+          body: JSON.stringify(payload), signal: controller.signal,
         });
         if (!response.ok) throw Object.assign(new Error(`TTS ${response.status}`), { retryable: response.status >= 500 });
         const bytes = await response.arrayBuffer();
@@ -148,12 +150,14 @@
     && typeof MediaSource.isTypeSupported === 'function'
     && MediaSource.isTypeSupported('audio/mpeg');
 
-  function prefetch(text) {
+  function prefetch(text, mood = '') {
     if (!state.enabled || state.muted || !text) return;
+    const payload = { text, voice: state.voice, rate: state.rate };
+    if (mood) payload.mood = mood;
     fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice: state.voice, rate: state.rate }),
+      body: JSON.stringify(payload),
     }).catch(() => {});
   }
 
@@ -162,6 +166,7 @@
     requestController = controller;
     const timer = setTimeout(() => controller.abort(), 14000);
     const qs = new URLSearchParams({ text, voice: state.voice, rate: state.rate });
+    if (meta?.mood) qs.set('mood', String(meta.mood));
     let response;
     try {
       response = await fetch(`/api/tts-stream?${qs.toString()}`, { signal: controller.signal, cache: 'no-store' });
@@ -255,7 +260,7 @@
       }
     }
     let bytes;
-    try { bytes = await fetchMP3(text, token); }
+    try { bytes = await fetchMP3(text, token, meta?.mood || ''); }
     catch (_) { return token === generation ? speechFallback(text, meta, token) : false; }
     if (token !== generation) return false;
     try {

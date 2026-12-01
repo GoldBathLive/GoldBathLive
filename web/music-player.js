@@ -21,6 +21,7 @@
     set('music-title',song?`《${song.title}》`:'等待点歌');
     set('music-time',`${time(audio.currentTime)} / ${time(audio.duration||song?.duration||0)}`);
     const who=String(song?.user||'歌单').replace(/^QQ/i,'');
+    if(typeof window!=='undefined')window.__goldbachCurrentSong=song?{title:song.title,artist:song.artist||'',user:who,idle:Boolean(song.idle)}:null;
     const baseDetail=song?`${song.artist||'未知歌手'} · 点歌 @${who}${queue.length?` · 下一首：${queue[0].title}`:''}`:'弹幕发「点歌 歌名」即可点歌';
     const detail=state?.notice||baseDetail;
     const maxQ=Number(state?.max_queue)||15;

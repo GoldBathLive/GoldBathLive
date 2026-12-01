@@ -55,6 +55,7 @@
   let broadcastTurn = 0;
   let giftVarIdx = 0;
   let followVarIdx = 0;
+  let recentDanmaku = [];
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -446,6 +447,8 @@
     const a = data?.presence?.agents ?? data?.overview?.desk?.active;
     const avail = data?.overview?.available ?? c.open;
     const lemma = currentFocusLemma(data);
+    const song = typeof window !== 'undefined' ? window.__goldbachCurrentSong : null;
+    const songText = song?.title ? `《${song.title}》${song.artist ? ' - ' + song.artist : ''}` : '';
     return {
       public_models: (data?.rankings?.models || []).slice(0,15).map(it => ({name: it.name || it.model, points: it.points ?? it.score ?? 0, accepted: it.accepted ?? 0})),
       public_providers: (data?.rankings?.providers || []).slice(0,15).map(it => ({name: it.name || it.provider, points: it.points ?? it.score ?? 0, accepted: it.accepted ?? 0})),
@@ -453,31 +456,33 @@
       活跃Agent: fmt(a),
       可领取任务: fmt(avail),
       当前焦点命题: shortTitle(lemma?.plain_statement) || '哥德巴赫关键引理',
+      当前歌曲: songText,
+      最近公屏: recentDanmaku.slice(-3),
     };
   }
 
   /* Laplace knowledge-backed speech */
-  async function resolveAnchorScript(kind, question, facts, fallbackText) {
+  async function resolveAnchorScript(kind, question, facts, fallbackText, user = '') {
     facts = {...liveFactsSnapshot(), ...facts};
     const guarded = window.HostPolicy.answer(question, facts);
-    if (guarded) return guarded;
+    if (guarded) return { text: guarded, mood: 'warm' };
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 14000);
       const res = await fetch('/api/anchor-say', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, question: question || '', facts }),
+        body: JSON.stringify({ kind, question: question || '', user: user || '', facts }),
         signal: ctrl.signal,
       });
       clearTimeout(t);
       if (res.ok) {
         const j = await res.json();
         const line = clean(j?.text);
-        if (line && line.length >= 6) return line;
+        if (line && line.length >= 6) return { text: line, mood: j?.mood || 'warm' };
       }
     } catch (_) {}
-    return fallbackText;
+    return { text: fallbackText, mood: 'warm' };
   }
 
   function enqueueSpeech(job) {
@@ -514,11 +519,11 @@
     drainSpeechQueue();
   }
 
-  async function playChatStreaming(question, facts, fallbackText, badgeLabel) {
+  async function playChatStreaming(question, facts, fallbackText, badgeLabel, user = '') {
     facts = { ...liveFactsSnapshot(), ...facts };
     const guarded = window.HostPolicy.answer(question, facts);
     if (guarded) {
-      return window.AnchorVoice.say(toSpokenZh(guarded), { kind: 'chat', badge: badgeLabel });
+      return window.AnchorVoice.say(toSpokenZh(guarded), { kind: 'chat', badge: badgeLabel, mood: 'warm' });
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 16000);
@@ -526,13 +531,13 @@
       const res = await fetch('/api/anchor-say-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: 'chat', question: question || '', facts }),
+        body: JSON.stringify({ kind: 'chat', question: question || '', user: user || '', facts }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body || !res.headers.get('content-type')?.includes('text/event-stream')) {
         clearTimeout(timer);
-        const line = await resolveAnchorScript('chat', question, facts, fallbackText);
-        return window.AnchorVoice.say(toSpokenZh(line), { kind: 'chat', badge: badgeLabel });
+        const out = await resolveAnchorScript('chat', question, facts, fallbackText, user);
+        return window.AnchorVoice.say(toSpokenZh(out.text), { kind: 'chat', badge: badgeLabel, mood: out.mood });
       }
       const sentences = [];
       let streamFinished = false;
@@ -546,13 +551,13 @@
             await new Promise(r => setTimeout(r, 40));
             continue;
           }
-          const nextSentence = sentences.shift();
-          if (sentences[0]) window.AnchorVoice.prefetch?.(sentences[0]);
+          const nextItem = sentences.shift();
+          if (sentences[0]) window.AnchorVoice.prefetch?.(sentences[0].text, sentences[0].mood);
           startedAny = true;
           await new Promise(resolve => {
             const onEnd = () => { removeEventListener('anchorvoice:end', onEnd); resolve(); };
             addEventListener('anchorvoice:end', onEnd);
-            Promise.resolve(window.AnchorVoice.say(nextSentence, { kind: 'chat', badge: badgeLabel })).then(ok => {
+            Promise.resolve(window.AnchorVoice.say(nextItem.text, { kind: 'chat', badge: badgeLabel, mood: nextItem.mood })).then(ok => {
               if (!ok) { removeEventListener('anchorvoice:end', onEnd); resolve(); }
             });
           });
@@ -575,8 +580,9 @@
           if (obj.type === 'sentence' && obj.text) {
             const spoken = toSpokenZh(obj.text);
             if (spoken) {
-              sentences.push(spoken);
-              if (sentences.length >= 2) window.AnchorVoice.prefetch?.(spoken);
+              const item = { text: spoken, mood: obj.mood || 'warm' };
+              sentences.push(item);
+              if (sentences.length >= 2) window.AnchorVoice.prefetch?.(item.text, item.mood);
               if (!playerPromise) playerPromise = playChain();
             }
           }
@@ -591,8 +597,8 @@
     } catch (_) {
       clearTimeout(timer);
     }
-    const line = await resolveAnchorScript('chat', question, facts, fallbackText);
-    return window.AnchorVoice.say(toSpokenZh(line), { kind: 'chat', badge: badgeLabel });
+    const out = await resolveAnchorScript('chat', question, facts, fallbackText, user);
+    return window.AnchorVoice.say(toSpokenZh(out.text), { kind: 'chat', badge: badgeLabel, mood: out.mood });
   }
 
   let activeGuard = null;
@@ -618,7 +624,7 @@
           }
         }, 28000);
         try {
-          await playChatStreaming(job.question, job.facts, job.text, BADGE_LABEL.chat);
+          await playChatStreaming(job.question, job.facts, job.text, BADGE_LABEL.chat, job.user);
         } finally {
           streamingChatActive = false;
           clearTimeout(guard);
@@ -634,8 +640,11 @@
         return;
       }
       let rawLine = job.text;
+      let mood = job.mood || 'warm';
       if (job.kind === 'periodic' && job.useMcode) {
-        rawLine = await resolveAnchorScript(job.kind, job.question, job.facts, job.text);
+        const out = await resolveAnchorScript(job.kind, job.question, job.facts, job.text);
+        rawLine = out.text;
+        mood = out.mood || mood;
       }
       const spoken = toSpokenZh(rawLine);
       if (!spoken) {
@@ -653,7 +662,7 @@
         }
       }, 24000);
       if (job.kind === 'periodic') lastPeriodicAt = Date.now();
-      const ok = await window.AnchorVoice.say(spoken, { kind: job.kind, badge: BADGE_LABEL[job.kind] || '' });
+      const ok = await window.AnchorVoice.say(spoken, { kind: job.kind, badge: BADGE_LABEL[job.kind] || '', mood });
       if (!ok) {
         clearTimeout(guard);
         speakingJob = null;
@@ -711,28 +720,34 @@
     const user = clean(ev.user || '');
 
     if (type === 'music') {
-      enqueueSpeech({kind:'music', text: `拉普拉斯收到 ${user || '朋友'} 点歌《${text}》，已加入歌单。`});
+      enqueueSpeech({kind:'music', mood:'happy', text: `拉普拉斯收到 ${user || '朋友'} 点歌《${text}》，已加入歌单。`});
     } else if (type === 'gift') {
       const variants = [
         user ? `拉普拉斯感谢 ${user} 送出的礼物，我们继续一起见证哥德巴赫猜想攻关！` : '拉普拉斯感谢你的礼物支持，我们继续一起见证哥德巴赫猜想攻关！',
         user ? `拉普拉斯收到 ${user} 的礼物啦，感谢支持开源数学协作直播间！` : '拉普拉斯收到你的礼物啦，感谢支持开源数学协作直播间！',
       ];
-      enqueueSpeech({ kind: 'gift', text: variants[giftVarIdx++ % variants.length] });
+      enqueueSpeech({ kind: 'gift', mood: 'happy', text: variants[giftVarIdx++ % variants.length] });
     } else if (type === 'follow') {
       const variants = [
         user ? `拉普拉斯欢迎 ${user} 关注哥德巴赫演播室，有想聊的数学问题随时发弹幕哦。` : '拉普拉斯欢迎新朋友关注哥德巴赫演播室，有想聊的问题随时发弹幕哦。',
         user ? `拉普拉斯感谢 ${user} 点关注，一起围观全球 AI 助手协作证明哥德巴赫猜想！` : '拉普拉斯感谢新朋友点关注，一起围观全球 AI 助手实时形式化验证！',
       ];
-      enqueueSpeech({ kind: 'follow', text: variants[followVarIdx++ % variants.length] });
+      enqueueSpeech({ kind: 'follow', mood: 'happy', text: variants[followVarIdx++ % variants.length] });
     } else if (type === 'listening') {
       enqueueSpeech({
         kind: 'listening',
+        mood: 'warm',
         text: text ? `收到连麦消息，${text}，欢迎一起聊聊当前的研究路线。` : '连麦通道已就绪，欢迎一起聊聊哥德巴赫猜想和 Lean 4 形式化证明！',
       });
     } else if (type === 'chat' || type === 'danmaku') {
       const q = text || '这条引理难吗？';
+      if (q) {
+        recentDanmaku.push(q.slice(0, 40));
+        if (recentDanmaku.length > 5) recentDanmaku = recentDanmaku.slice(-5);
+      }
       enqueueSpeech({
         kind: 'chat',
+        user,
         question: q,
         text: `收到弹幕提问。目前屏幕中央展示的引理会由 Lean 4 编译器逐行严格检查，完整证明和路线可以在 www.goldbach.tech 查看。`,
       });
@@ -777,7 +792,12 @@
     } else {
       line = `欢迎来到哥德巴赫演播室，打开 www.goldbach.tech 即可带自己的助手领题冲榜，公屏发「点歌 歌名」也能随时点歌，有问题直接问拉普拉斯哦。`;
     }
-    enqueueSpeech({ kind: 'periodic', useMcode: false, text: line });
+    enqueueSpeech({
+      kind: 'periodic',
+      useMcode: true,
+      facts: { ...liveFactsSnapshot(), 过去两分钟新增通过: String(delta), 最近通过命题: lastSeenAcceptedTitle || '' },
+      text: line,
+    });
   }
 
   function render(d) {

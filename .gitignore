@@ -28,5 +28,6 @@ music/QQMusicApi/
 music/bilibili-ordersong-plugin/
 assets/anchor-hd/.original-base.png
 assets/win-tools/
+assets/tts-compare/
 vendor/
 logs/

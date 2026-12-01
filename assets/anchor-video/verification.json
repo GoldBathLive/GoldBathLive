@@ -1,0 +1,76 @@
+{
+  "renderer": "tools/render_anchor_videos.py",
+  "endpoint_policy": "150 endpoint-inclusive samples, exact repeated endpoint",
+  "inputs": {
+    "base.png": "3e11888963da0be81d571929d1629f8f982e8aa60e16a0c831ccafd5e21e36d6",
+    "blink.png": "09dd3ed8682587cb44440dbe81ea76fcc8554b532175599ed9f75c07b2a51f04",
+    "speak_mid.png": "7cccf61724912ea94dffda2a2d61799c98c780312fad21e4eb3fc7ff033e16f0",
+    "speak_open.png": "157b608b308adae8d46d8a5f52e76ed7af8181dddda0f36704a1f35534669ec0"
+  },
+  "clips": [
+    {
+      "file": "idle.webm",
+      "bytes": 924378,
+      "frames": 150,
+      "fps": 30,
+      "duration": 5.0,
+      "width": 672,
+      "height": 900,
+      "decoded_pix_fmt": "yuva420p",
+      "alpha_min": 0,
+      "alpha_max": 255,
+      "sha256": "16a346be7c49fc1b3a64f25525ca717477da512d29e462a7f144fa6a9c5d4ce2",
+      "source_endpoint_max_difference": 0,
+      "decoded_seam_mae_255": 0.001023,
+      "adjacent_frame_mae_255": 0.729521
+    },
+    {
+      "file": "speaking.webm",
+      "bytes": 921473,
+      "frames": 150,
+      "fps": 30,
+      "duration": 5.0,
+      "width": 672,
+      "height": 900,
+      "decoded_pix_fmt": "yuva420p",
+      "alpha_min": 0,
+      "alpha_max": 255,
+      "sha256": "1350a4814486168e5bdbd4386f4b2bba3c3750f02952895addbb2008a6188a52",
+      "source_endpoint_max_difference": 0,
+      "decoded_seam_mae_255": 0.000162,
+      "adjacent_frame_mae_255": 1.921861
+    },
+    {
+      "file": "happy.webm",
+      "bytes": 918148,
+      "frames": 150,
+      "fps": 30,
+      "duration": 5.0,
+      "width": 672,
+      "height": 900,
+      "decoded_pix_fmt": "yuva420p",
+      "alpha_min": 0,
+      "alpha_max": 255,
+      "sha256": "a7ae805ac8199449992e78867fcc26290affc431420a85b0a717afa418bfa8a0",
+      "source_endpoint_max_difference": 0,
+      "decoded_seam_mae_255": 9.1e-05,
+      "adjacent_frame_mae_255": 2.034141
+    },
+    {
+      "file": "curious.webm",
+      "bytes": 943908,
+      "frames": 150,
+      "fps": 30,
+      "duration": 5.0,
+      "width": 672,
+      "height": 900,
+      "decoded_pix_fmt": "yuva420p",
+      "alpha_min": 0,
+      "alpha_max": 255,
+      "sha256": "b84eb42865b64aed48798c42f7ed209350089fcac5176b634de051c7a51ad9c1",
+      "source_endpoint_max_difference": 0,
+      "decoded_seam_mae_255": 0.000338,
+      "adjacent_frame_mae_255": 0.698777
+    }
+  ]
+}

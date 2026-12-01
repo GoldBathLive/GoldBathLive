@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="stage-viewport">
-    <div id="stage" class="stage">
+    <div id="stage" class="stage" data-scene="overview">
       <header class="header">
         <div class="brand">
           <em>p + q = n</em>
@@ -77,8 +77,21 @@
         </section>
       </main>
 
+      <section id="scene-roadmap" class="scene-layer scene-roadmap" aria-label="攻关路线与开放猜想">
+        <div class="roadmap-panel"><h2>强哥德巴赫攻关路线图</h2><div id="roadmap-tracks"></div><small>进度为路线内已通过任务占比，非猜想证明完成度</small></div>
+        <div class="roadmap-panel"><h2>全站八大开放猜想</h2><div id="roadmap-problems"></div></div>
+      </section>
+      <section id="scene-breakthrough" class="scene-layer scene-breakthrough" aria-label="形式化引理捷报"><div id="breakthrough-card" class="breakthrough-card"></div></section>
+
       <div class="anchor-glow"></div>
       <canvas id="anchor-hd" class="anchor-hd" aria-label="AI 主播"></canvas>
+      <div id="anchor-video-stage" class="anchor-video-stage" hidden aria-label="AI 视频主播">
+        <video data-clip="idle" muted loop playsinline preload="auto"></video>
+        <video data-clip="speaking" muted loop playsinline preload="auto"></video>
+        <video data-clip="happy" muted loop playsinline preload="auto"></video>
+        <video data-clip="curious" muted loop playsinline preload="auto"></video>
+      </div>
+      <div id="chat-question-pill" class="chat-question-pill" aria-live="polite"></div>
       <div id="subtitle" class="subtitle" role="status"></div>
 
       <div id="music-now" class="music-now" role="group" aria-label="点歌台">
@@ -99,6 +112,8 @@
   </div>
   <script src="/web/anchor-voice.js"></script>
   <script src="/web/anchor-hd-live2d.js"></script>
+  <script src="/web/anchor-video.js"></script>
+  <script src="/web/broadcast-scenes.js"></script>
   <script src="/web/host-policy.js"></script>
   <script src="/web/bili.js"></script>
   <script src="/web/music-player.js"></script>

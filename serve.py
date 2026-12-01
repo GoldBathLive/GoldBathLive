@@ -115,6 +115,8 @@ class LiveHub:
             "show_qr_bilibili": True,
             "show_guides_douyin": False,
             "anchor_policy": "normal",  # off | lean | normal
+            "scene_mode": "auto",
+            "breakthrough_seq": 0,
             "test_celebration_seq": 0,
             "test_celebration_payload": None,
         }
@@ -464,6 +466,7 @@ class LiveHub:
                 "title": title or prev.get("title", ""),
                 "brief": brief or prev.get("brief", ""),
                 "statement": stmt or prev.get("statement", ""),
+                "points": item.get("points", prev.get("points")),
             }
 
     def _hydrate_lemma_titles(self, lemma_ids: list[str], budget: int = 5) -> None:
@@ -487,7 +490,7 @@ class LiveHub:
             with self.lock:
                 self.lemma_meta.setdefault(gid, {"title": "", "brief": "", "statement": ""})
 
-    def _attach_plain_titles(self, items: list[dict]) -> None:
+    def _attach_plain_titles(self, items: list[dict], include_statement: bool = False) -> None:
         with self.lock:
             meta = dict(self.lemma_meta)
         for item in items or []:
@@ -497,6 +500,11 @@ class LiveHub:
             info = meta.get(gid) if gid else None
             if info and info.get("title"):
                 item["plain_title"] = info["title"]
+            if info and include_statement:
+                if info.get("statement"):
+                    item.setdefault("statement", info["statement"])
+                if info.get("points") is not None:
+                    item.setdefault("points", info["points"])
 
     def refresh_fast(self) -> None:
         if self.demo:
@@ -548,7 +556,7 @@ class LiveHub:
         if isinstance(overview, dict):
             self._attach_plain_titles((overview.get("desk") or {}).get("activities") or [])
         if records:
-            self._attach_plain_titles(records)
+            self._attach_plain_titles(records, include_statement=True)
 
         with self.lock:
             any_ok = any(x is not None for x in (presence, overview, records)) or bool(rankings)
@@ -715,6 +723,10 @@ class LiveHub:
             for k in allowed_keys:
                 if k in patch:
                     self.controls[k] = patch[k]
+            if isinstance(patch.get("scene_mode"), str) and patch["scene_mode"] in {"auto", "overview", "roadmap", "breakthrough"}:
+                self.controls["scene_mode"] = patch["scene_mode"]
+            if patch.get("trigger_breakthrough"):
+                self.controls["breakthrough_seq"] += 1
             if patch.get("trigger_test_celebration"):
                 self.controls["test_celebration_seq"] += 1
                 self.controls["test_celebration_payload"] = {
@@ -847,6 +859,10 @@ def make_handler(hub: LiveHub, streamer: StreamManager | None = None):
                 qs = urllib.parse.parse_qs(parsed.query)
                 data, mime = get_avatar(qs.get("u", [""])[0], qs.get("zh", [""])[0])
                 return self._send_bytes(200, data, mime, "public, max-age=86400")
+            if path == "/api/anchor-video":
+                clips = [name for name in ("idle", "speaking", "happy", "curious")
+                         if (ASSETS_DIR / "anchor-video" / f"{name}.webm").is_file()]
+                return self._send_bytes(200, json.dumps({"clips": clips}).encode(), "application/json")
             if path == "/api/stream/status":
                 payload = json.dumps(streamer.status(), ensure_ascii=False).encode("utf-8")
                 return self._send_bytes(200, payload, "application/json; charset=utf-8")
@@ -922,7 +938,7 @@ def make_handler(hub: LiveHub, streamer: StreamManager | None = None):
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
-            if parsed.path in ("/api/stream/config", "/api/stream/start", "/api/stream/stop", "/api/stream/selftest"):
+            if parsed.path in ("/api/stream/config", "/api/stream/start", "/api/stream/stop", "/api/stream/selftest", "/api/stream/reload"):
                 length = int(self.headers.get("Content-Length", "0"))
                 if length > 32768:
                     return self._send_bytes(413, b'{}', "application/json")
@@ -937,6 +953,8 @@ def make_handler(hub: LiveHub, streamer: StreamManager | None = None):
                         res = streamer.start(body)
                     elif parsed.path == "/api/stream/stop":
                         res = streamer.stop()
+                    elif parsed.path == "/api/stream/reload":
+                        res = streamer.reload_page()
                     else:
                         res = streamer.selftest()
                     return self._send_bytes(200, json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")

@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import json
+import base64
+import hashlib
+import socket
+import struct
+import urllib.request
+import urllib.parse
 import os
 import re
 import shutil
@@ -232,8 +238,14 @@ class StreamManager:
         env["LANG"] = "zh_CN.UTF-8"
         env.pop("WAYLAND_DISPLAY", None)
 
+        self._launch_chrome(chrome_bin, page_url, env)
+        return display_num
+
+    def _launch_chrome(self, chrome_bin: str, page_url: str, env: dict) -> None:
         cmd = [
             chrome_bin,
+            "--remote-debugging-port=9222",
+            "--remote-debugging-address=127.0.0.1",
             f"--user-data-dir={CHROME_PROFILE}",
             "--lang=zh-CN",
             "--no-first-run",
@@ -259,7 +271,93 @@ class StreamManager:
         time.sleep(2.4)
         if self._chrome.poll() is not None:
             raise RuntimeError("无头浏览器启动失败")
-        return display_num
+
+    def reload_page(self) -> dict:
+        """Reload only the Chrome page through loopback CDP; leave capture running."""
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open("http://127.0.0.1:9222/json/list", timeout=3) as response:
+                targets = json.load(response)
+            pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+            if not pages:
+                raise RuntimeError("Chrome CDP 尚无可用页面，请等待 Chrome 启动")
+            target = next((t for t in pages if t.get("url") == self.config.get("page_url")), pages[0])
+            url = urllib.parse.urlsplit(target["webSocketDebuggerUrl"])
+            if url.scheme != "ws" or url.hostname not in ("127.0.0.1", "localhost") or url.port != 9222:
+                raise RuntimeError("Chrome CDP 返回了非本机调试地址")
+            with socket.create_connection(("127.0.0.1", 9222), timeout=3) as sock:
+                sock.settimeout(3)
+                key = base64.b64encode(os.urandom(16)).decode("ascii")
+                path = url.path + ("?" + url.query if url.query else "")
+                sock.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:9222\r\n"
+                              f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                              "Sec-WebSocket-Version: 13\r\n\r\n").encode("ascii"))
+                # Read exactly through the headers, preserving any following CDP frames.
+                headers = bytearray()
+                while not headers.endswith(b"\r\n\r\n"):
+                    chunk = sock.recv(1)
+                    if not chunk or len(headers) > 16384:
+                        raise RuntimeError("Chrome CDP WebSocket 握手中断")
+                    headers.extend(chunk)
+                lines = headers.decode("latin1").split("\r\n")
+                fields = {name.lower(): value.strip() for line in lines[1:] if ":" in line
+                          for name, value in [line.split(":", 1)]}
+                accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+                if lines[0].split()[1] != "101" or fields.get("sec-websocket-accept", "").strip() != accept:
+                    raise RuntimeError("Chrome CDP WebSocket 握手失败")
+
+                def send_frame(payload: bytes, opcode: int = 1) -> None:
+                    mask = os.urandom(4)
+                    size = len(payload)
+                    length = bytes([0x80 | size]) if size < 126 else b"\xfe" + struct.pack("!H", size)
+                    sock.sendall(bytes([0x80 | opcode]) + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+                def read_exact(size: int) -> bytes:
+                    result = bytearray()
+                    while len(result) < size:
+                        chunk = sock.recv(size - len(result))
+                        if not chunk:
+                            raise RuntimeError("Chrome CDP 连接已关闭")
+                        result.extend(chunk)
+                    return bytes(result)
+
+                send_frame(json.dumps({"id": 1, "method": "Page.reload", "params": {"ignoreCache": True}}).encode())
+                deadline = time.monotonic() + 3
+                message = bytearray()
+                while time.monotonic() < deadline:
+                    sock.settimeout(max(0.01, deadline - time.monotonic()))
+                    first, second = read_exact(2)
+                    size = second & 127
+                    if size == 126:
+                        size = struct.unpack("!H", read_exact(2))[0]
+                    elif size == 127:
+                        size = struct.unpack("!Q", read_exact(8))[0]
+                    if size + len(message) > 1048576:
+                        raise RuntimeError("Chrome CDP 响应过大")
+                    mask = read_exact(4) if second & 128 else None
+                    payload = read_exact(size)
+                    if mask:
+                        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+                    opcode = first & 15
+                    if opcode == 8:
+                        raise RuntimeError("Chrome CDP 在刷新确认前关闭")
+                    if opcode == 9:
+                        send_frame(payload, 10)
+                        continue
+                    if opcode not in (0, 1):
+                        continue
+                    message.extend(payload)
+                    if not first & 128:
+                        continue
+                    reply = json.loads(message)
+                    message.clear()
+                    if reply.get("id") == 1:
+                        if "error" in reply:
+                            raise RuntimeError("Chrome CDP 拒绝刷新请求")
+                        return {"ok": True, "reloaded": True, "url": target.get("url", "")}
+                raise RuntimeError("Chrome CDP 刷新确认超时")
+        except Exception as exc:
+            return {"ok": False, "reloaded": False, "error": f"Chrome CDP 热刷新不可用: {exc}"}
 
     def _build_ffmpeg_cmd(self, display_num: int, bitrate_k: int, fps: int, output_target: str, duration_s: int | None = None) -> list[str]:
         gop = fps * 2

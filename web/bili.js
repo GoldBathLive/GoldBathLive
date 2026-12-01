@@ -617,6 +617,7 @@
         activeGuard = guard = setTimeout(() => {
           if (speakingJob === thisJob) {
             streamingChatActive = false;
+            $('chat-question-pill').classList.remove('visible');
             window.AnchorVoice?.stop?.();
             speakingJob = null;
             activeGuard = null;
@@ -627,6 +628,7 @@
           await playChatStreaming(job.question, job.facts, job.text, BADGE_LABEL.chat, job.user);
         } finally {
           streamingChatActive = false;
+          $('chat-question-pill').classList.remove('visible');
           clearTimeout(guard);
           if (activeGuard === guard) activeGuard = null;
         }
@@ -680,6 +682,14 @@
   addEventListener('anchorvoice:start', e => {
     try { voiceBC?.postMessage({ speaking: true }); } catch (_) {}
     clearTimeout(hideTimer);
+    if (e.detail?.kind === 'chat') {
+      scenes.chat(); updateScene();
+      const question = speakingJob?.question || e.detail.question || '';
+      const user = clean(speakingJob?.user || e.detail.user || '');
+      const named = user && !user.includes('***') && !['观众', '热心观众'].includes(user);
+      $('chat-question-pill').innerHTML = `<span class="q-tag">弹幕提问${named ? '' : '：'}</span>${named ? esc(user) + '：' : ''}${esc(question)}`;
+      $('chat-question-pill').classList.toggle('visible', !!question);
+    }
     const badge = e.detail?.badge ? `<span class="sub-tag">${esc(e.detail.badge)}</span>` : '';
     $('subtitle').innerHTML = `${badge}“${esc(e.detail.text)}”`;
     $('subtitle').classList.add('visible');
@@ -687,6 +697,7 @@
 
   addEventListener('anchorvoice:end', () => {
     if (streamingChatActive) return;
+    $('chat-question-pill').classList.remove('visible');
     clearTimeout(activeGuard);
     activeGuard = null;
     try { voiceBC?.postMessage({ speaking: false }); } catch (_) {}
@@ -715,7 +726,7 @@
   });
 
   function handleInteractionEvent(ev) {
-    const type = String(ev.type || '').toLowerCase();
+    const type = String(ev.type || ev.kind || '').toLowerCase();
     const text = clean(ev.text || ev.caption || '');
     const user = clean(ev.user || '');
 
@@ -740,6 +751,8 @@
         text: text ? `收到连麦消息，${text}，欢迎一起聊聊当前的研究路线。` : '连麦通道已就绪，欢迎一起聊聊哥德巴赫猜想和 Lean 4 形式化证明！',
       });
     } else if (type === 'chat' || type === 'danmaku') {
+      scenes.chat();
+      updateScene();
       const q = text || '这条引理难吗？';
       if (q) {
         recentDanmaku.push(q.slice(0, 40));
@@ -816,6 +829,7 @@
       minuteBaselineAccepted = Number(counts.accepted);
     }
 
+    renderScenes(d);
     renderLiveFeed(d);
     renderFocus(d);
 
@@ -884,6 +898,79 @@
     }
     lastTest = testSeq;
   }
+
+  const scenes = new window.BroadcastScenes();
+  let breakthroughRecord = null;
+  let breakthroughPreview = false;
+  function updateScene() {
+    const scene = scenes.scene(Date.now(), streamingChatActive || speakingJob?.kind === 'chat');
+    $('stage').dataset.scene = scene;
+    document.querySelectorAll('.scene-layer').forEach(el => el.setAttribute('aria-hidden', String(el.id !== `scene-${scene}`)));
+  }
+
+  let roadmapPage = 0;
+  function renderRoadmap(d) {
+    const ov = d.overview || {};
+    const tracks = Array.isArray(ov.tracks) ? ov.tracks : [];
+    function trackCounts(track) {
+      for (const source of [ov.route_counts, ov.program_counts]) {
+        if (Array.isArray(source)) {
+          const row = source.find(r => [track.id, track.key, track.slug, track.route, track.program].filter(Boolean).includes(r.id || r.key || r.slug || r.route || r.program));
+          if (row) return row.counts || row;
+        } else if (source && typeof source === 'object') {
+          for (const key of [track.route_source, track.id, track.key, track.slug, track.route, track.program]) {
+            if (key && source[key] && typeof source[key] === 'object') return source[key].counts || source[key];
+          }
+        }
+      }
+      return track.counts || {};
+    }
+    function sumCounts(c) {
+      if (c.total != null || c.published != null || c.accepted != null || c.verified != null) return { ...c, accepted: c.accepted ?? c.verified ?? 0 };
+      return Object.values(c).filter(v => v && typeof v === 'object').map(sumCounts).reduce((a, b) => ({ accepted: a.accepted + Number(b.accepted || 0), total: a.total + Number(b.total || b.published || 0) }), { accepted: 0, total: 0 });
+    }
+    const pageCount = Math.max(1, Math.ceil(tracks.length / 3));
+    const visible = tracks.slice((roadmapPage % pageCount) * 3, (roadmapPage % pageCount) * 3 + 3);
+    const titles = new Map(tracks.map(t => [t.id, pickZh(t.title)]));
+    $('roadmap-tracks').innerHTML = visible.map(t => {
+      const c = sumCounts(trackCounts(t));
+      const accepted = Math.max(0, Number(c.accepted) || 0);
+      const total = Number(c.published ?? c.total) || accepted + (Number(c.open) || 0) + (Number(c.active ?? c.claimed) || 0);
+      const progress = total > 0 ? Math.min(100, accepted / total * 100) : 0;
+      const feeds = Array.isArray(t.feeds) ? t.feeds.map(f => titles.get(f) || pickZh(f)).join(' → ') : pickZh(t.feeds);
+      return `<article class="route-item"><h3>${esc(pickZh(t.title || t.name || t.id))}</h3><p>${esc(pickZh(t.description || t.summary || t.brief))}</p><div class="route-flow">${esc(feeds ? '→ ' + feeds : '独立核验 → 主线归约')}</div><div class="route-progress"><i style="width:${progress}%"></i></div><small>已通过 ${fmt(accepted)} / ${total > 0 ? fmt(total) : '—'} · ${progress.toFixed(0)}%</small></article>`;
+    }).join('') + (tracks.length ? `<small>路线 ${roadmapPage % pageCount + 1} / ${pageCount} · 每 8 秒翻页</small>` : '<p>正在同步路线数据…</p>');
+    $('roadmap-problems').innerHTML = (d.problems || []).map(p => `<article class="problem-item ${Number(p.active) > 0 ? 'is-active' : ''}"><strong>${esc(pickZh(p.title))}</strong><p>${esc(pickZh(p.subtitle))}</p><div class="problem-stats"><span>通过 ${fmt(p.accepted)}</span><b>攻关 ${fmt(p.active)}</b><span>开放 ${fmt(p.open)}</span></div></article>`).join('');
+  }
+
+  function renderBreakthrough(record, preview = false) {
+    const r = record || {};
+    const lemma = (data?.lemmas || []).find(l => l.id === r.lemma_id) || {};
+    const activity = (data?.overview?.desk?.activities || []).find(a => a.run_id != null && String(a.run_id) === String(r.run_id));
+    const handle = r.handle || r.contributor?.name || activity?.handle || '';
+    const who = clean(handle) || '社区贡献者';
+    const model = clean(r.agent?.model || r.model) || '协作 Agent';
+    const statement = r.plain_statement || r.plain_title || lemma.plain_statement || lemma.title;
+    const code = r.statement || r.lean_code || lemma.statement;
+    $('breakthrough-card').innerHTML = `<h2>捷报 · 新通过 Lean 4 形式化引理${preview ? ' · 试播预览' : ''}</h2><div class="breakthrough-byline">${renderAvatar('hour', { ...r, handle }, who)}<strong>${esc(who)}</strong><span class="breakthrough-model">${esc(model)}</span><span class="breakthrough-points">+${fmt(r.points ?? lemma.points)} 分</span></div><p class="breakthrough-statement">${statement ? formatMathHtml(statement) : '等待新的 Lean 4 引理核验通过'}</p><pre class="lean-code">${code ? highlightLean(code) : '-- 等待同步形式化命题'}</pre><small>单条引理通过形式化核验，不代表整体猜想已获证明。</small>`;
+  }
+
+  function renderScenes(d) {
+    const result = scenes.update(d.records || [], d.controls || {});
+    renderRoadmap(d);
+    if (result.triggered || !breakthroughRecord) {
+      breakthroughRecord = result.record;
+      breakthroughPreview = result.manual || !result.record;
+    }
+    if (breakthroughRecord) {
+      const id = breakthroughRecord.run_id ?? breakthroughRecord.id;
+      breakthroughRecord = (d.records || []).find(r => id != null && String(r.run_id ?? r.id) === String(id)) || breakthroughRecord;
+    }
+    renderBreakthrough(breakthroughRecord, breakthroughPreview);
+    updateScene();
+  }
+  setInterval(updateScene, 500);
+  setInterval(() => { if (data) { roadmapPage++; renderRoadmap(data); } }, 8000);
 
   async function poll() {
     try {

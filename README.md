@@ -133,3 +133,55 @@ B站 16:9 画面已独立为 `web/bilibili.html` + `web/bili.css` + `web/bili.js
 素材说明：分层部件来自「MINIMAX 正面立绘｜分层原画 v1」，官方说明里网页端就是用二维变换演示部件运动，正式面捕仍需在 Cubism 中完成网格与参数绑定；对照图见 `assets/anchor/live2d/Front.reference.png`。
 
 - **AI 主播**（右栏）：`assets/anchor/minimax-anchor.png` 是形象参考图抠出的透明底立绘，目前是 **2.5D 待机动效**（呼吸 + 轻微摆动，有新通过时欢呼），气泡里播报实时数据。形象参考原图与三视图也一并保留在 `assets/anchor/`。后续若生成出 3D 模型（GLB），把 `bilibili.html` 里的 `<img id="anchor-figure">` 换成 Three.js 画布即可，`renderAnchor` / `cheer` 的接口不用改。
+
+---
+
+## 五、Linux 硬编推流 + Windows 直播姬零重编转发实践（24H 架构）
+
+对于 Linux 宿主机产出画面、Windows 端（或 KVM 虚拟机 `dockurr/windows`）运行 B 站直播姬开播的场景，本仓库已沉淀一套**低负载零二次编码**推流链路：
+
+```text
+Linux 播出机 (Xvfb + 无头 Chrome 30fps + PipeWire 隔离虚拟声卡 + VAAPI 硬编 ffmpeg)
+   │  rtmp://127.0.0.1:1935/live/goldbach (H.264 1080p@30fps 4500k + AAC 48kHz)
+   ▼
+本地 RTMP 中继 (MediaMTX 容器，监听 0.0.0.0:1935)
+   │  rtmp://<LINUX_HOST>:1935/live/goldbach
+   ▼
+Windows / KVM 虚拟机 PowerShell 中继 (assets/win-tools/relay.ps1, ffmpeg -c copy 零重编)
+   │  rtmp://127.0.0.1:1935/live/livehime
+   ▼
+B 站直播姬「第三方推流模式」→ B 站直播间
+```
+
+### 1. Linux 播出机端
+1. 安装依赖与 PM2 守护：
+   ```bash
+   npm install
+   ./tools/setup-vendor.sh   # 拉取中文敏感词库与可选旁挂场控工具
+   pm2 start ecosystem.config.cjs
+   ```
+2. 启动本地 `MediaMTX` RTMP 服务器（示例）：
+   ```bash
+   podman run -d --name goldbach-rtmp --restart unless-stopped \
+     -p 1935:1935 bluenviron/mediamtx:latest
+   ```
+3. 在导播台（`http://127.0.0.1:8787/`）配置推流地址为 `rtmp://127.0.0.1:1935/live`、串流密钥 `goldbach`，点击启动即可由 [streamer/manager.py](streamer/manager.py) 自动拉起 Xvfb + 无头 Chrome（含 `127.0.0.1:9222` CDP）+ PipeWire 虚拟声卡 + `h264_vaapi` 硬编推流。
+4. 后续修改前端页面后，在导播台点击 **「不断播热刷新直播画面」**（调用 `POST /api/stream/reload`），仅通过 CDP 刷新页面而不中断 `ffmpeg` 推流。
+
+### 2. Windows 接收端（`assets/win-tools/relay.ps1`）
+1. 在 B 站直播姬左上角切换到 **「第三方推流模式」** 并开播（直播姬会在本机 `127.0.0.1:1935` 监听推流码 `livehime`）。
+2. 如 Windows 未预装 `ffmpeg`，可将 Windows 版 `ffmpeg.exe` 放至 Linux 宿主机的 `assets/win-tools/ffmpeg.exe`（已被 `.gitignore` 忽略），脚本会自动从宿主机拉取。
+3. 在 Windows PowerShell 中直接运行：
+   ```powershell
+   # KVM (dockurr/windows) 默认宿主机网桥为 169.254.1.2，跨机部署可先设 $env:GOLDBACH_HOST='<宿主机IP>'
+   irm http://169.254.1.2:8787/assets/win-tools/relay.ps1 | iex
+   ```
+   脚本使用 `ffmpeg -c copy` 纯流复制转发（**CPU 占用极低，几乎零二次编码损耗**），断线自动每 2 秒重连，并自动兼容直播姬两种 RTMP 路径写法。
+
+### 3. 本地多机位舞台与 L2 离线视频主播
+- **三机位自动轮播**：主总览（150s）↔ 全景攻关路线图与八大猜想（30s）+ 新引理通过自动 10s 捷报特写，均可在导播台手动切换。
+- **L2 透明循环视频主播**：由 [tools/render_anchor_videos.py](tools/render_anchor_videos.py) **100% 离线**基于 `assets/anchor-hd/*.png` 逐帧合成至 `assets/anchor-video/{idle,speaking,happy,curious}.webm`（`yuva420p` 透明 VP9），可随时本地重渲：
+  ```bash
+  python3 tools/render_anchor_videos.py
+  ```
+- **高并发防护与流式问答**：内置 `@q78kg/mint-filter` 敏感词过滤、`rate-limiter-flexible` 限流、`lru-cache` 缓存与磁盘持久化、FIFO 点歌队列（上限 15 首、3 票切歌）、以及支持 `Gemini` 原生 SSE / `mcode acp` + `MediaSource` 流式 TTS 播报。

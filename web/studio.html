@@ -26,6 +26,13 @@
     <!-- Controls -->
     <section class="controls-panel">
       <div class="ctrl-group">
+        <label for="ctrl-scene">画面机位</label>
+        <select id="ctrl-scene"><option value="auto">自动轮播</option><option value="overview">主总览</option><option value="roadmap">路线图与八大猜想</option><option value="breakthrough">捷报特写</option></select>
+        <button class="btn" id="btn-breakthrough">试播一次捷报</button>
+        <button class="btn" id="btn-reload">不断播热刷新直播画面</button>
+        <span id="reload-feedback" role="status"></span>
+      </div>
+      <div class="ctrl-group">
         <label>排行榜显示模式（两路画面同步生效）</label>
         <select id="ctrl-ranking">
           <option value="auto">自动轮播（近1小时 / 累计贡献 / 模型战绩 / 模型厂商）</option>
@@ -232,6 +239,8 @@
         const res = await fetch('/api/live-bundle', { cache: 'no-store' });
         const data = await res.json();
         const c = data.controls || {};
+        const elScene = document.getElementById('ctrl-scene');
+        if (document.activeElement !== elScene) elScene.value = c.scene_mode || 'auto';
         const elRank = document.getElementById('ctrl-ranking');
         const elTicker = document.getElementById('ctrl-ticker');
         const elCta = document.getElementById('ctrl-cta');
@@ -260,6 +269,19 @@
     document.getElementById('ctrl-guides').addEventListener('change', e => pushControl({ show_guides_douyin: e.target.checked }));
     document.getElementById('ctrl-policy').addEventListener('change', e => pushControl({ anchor_policy: e.target.value }));
     document.getElementById('btn-test-pass').addEventListener('click', () => pushControl({ trigger_test_celebration: true }));
+
+    document.getElementById('ctrl-scene').addEventListener('change', e => pushControl({ scene_mode: e.target.value }));
+    document.getElementById('btn-breakthrough').addEventListener('click', () => pushControl({ trigger_breakthrough: true }));
+    document.getElementById('btn-reload').addEventListener('click', async e => {
+      const btn = e.currentTarget, feedback = document.getElementById('reload-feedback');
+      btn.disabled = true; feedback.textContent = '正在刷新…';
+      try {
+        const res = await fetch('/api/stream/reload', { method: 'POST' });
+        const out = await res.json();
+        feedback.textContent = out.ok ? '直播画面已刷新，推流持续运行' : (out.error || '刷新失败');
+      } catch (_) { feedback.textContent = '连接失败，请稍后重试'; }
+      finally { btn.disabled = false; }
+    });
 
     // AI 主播互动测试：直接给主播服务发事件（弹幕/礼物/关注/连麦）
     const EV_CAPTION = {

@@ -64,6 +64,10 @@
   });
 
   function frame(now) {
+    if (window.__goldbachAnchorVideoActive) {
+      setTimeout(() => requestAnimationFrame(frame), 500);
+      return;
+    }
     if (last && now - last < 31) {
       requestAnimationFrame(frame);
       return;

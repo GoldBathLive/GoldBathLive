@@ -273,3 +273,43 @@ test('Gemini streaming bridge adapts thinking config per generation, extracts mo
   if(oldProv===undefined)delete process.env.BRIDGE_PROVIDER;else process.env.BRIDGE_PROVIDER=oldProv;
  }
 });
+
+test('broadcast scenes rotate 150/30 seconds; new accepted IDs and previews interrupt for ten seconds',async()=>{
+ const {default: Scenes}=await import('../web/broadcast-scenes.js');
+ const clock=new Scenes(0), rec={run_id:100,verdict:'ACCEPTED'};
+ assert.equal(clock.update([rec],{},0).triggered,false,'initial page must never celebrate history');
+ assert.equal(clock.scene(149999),'overview');assert.equal(clock.scene(150000),'roadmap');assert.equal(clock.scene(180000),'overview');
+ assert.equal(clock.update([rec],{},150001).triggered,false);
+ assert.equal(clock.update([{id:'new',verdict:'accepted'},rec],{},150002).triggered,true);
+ assert.equal(clock.scene(150003),'breakthrough');assert.equal(clock.scene(160002),'roadmap');
+ assert.equal(clock.update([rec,{id:'new',verdict:'accepted'}],{},160003).triggered,false,'reordering does not retrigger');
+ assert.equal(clock.update([rec],{breakthrough_seq:1},160004).triggered,true);
+ clock.chat(160005);assert.equal(clock.scene(160006),'overview');assert.equal(clock.scene(200000),'overview');
+ clock.update([],{scene_mode:'roadmap',breakthrough_seq:1},210000);assert.equal(clock.scene(220000),'roadmap');
+ clock.update([],{scene_mode:'breakthrough',breakthrough_seq:1},230000);assert.equal(clock.scene(250000),'breakthrough');
+ assert.equal(clock.scene(250000,true),'overview','chat always owns the main desk');
+});
+
+test('video anchor waits for core clips, switches moods, pauses faded layers and restores canvas on failure',async()=>{
+ const vm=await import('node:vm');
+ async function setup(available){
+  const listeners={},timers=[];
+  const classes=()=>{const set=new Set();return {add:x=>set.add(x),remove:x=>set.delete(x),toggle:(x,on)=>on?set.add(x):set.delete(x),contains:x=>set.has(x)};};
+  const clips=Object.fromEntries(['idle','speaking','happy','curious'].map(name=>[name,{dataset:{clip:name},classList:classes(),readyState:0,paused:true,events:{},addEventListener(n,fn){this.events[n]=fn;},load(){},async play(){this.paused=false;},pause(){this.paused=true;}}]));
+  const stage={hidden:true,classList:classes(),querySelectorAll:()=>Object.values(clips)},canvas={hidden:false};
+  const context={document:{getElementById:id=>id==='anchor-video-stage'?stage:canvas},addEventListener:(n,fn)=>listeners[n]=fn,fetch:async()=>({ok:true,json:async()=>({clips:available})}),setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{}};
+  context.window=context;
+  vm.runInNewContext(fs.readFileSync(new URL('../web/anchor-video.js',import.meta.url),'utf8'),context);
+  const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};await flush();
+  return {context,stage,canvas,clips,listeners,timers,flush};
+ }
+ const missing=await setup([]);assert.equal(missing.stage.hidden,true);assert.equal(missing.canvas.hidden,false);assert.equal(missing.clips.idle.src,undefined);
+ const v=await setup(['idle','speaking','happy','curious']);
+ v.clips.idle.readyState=2;v.clips.idle.events.loadeddata();assert.equal(v.stage.hidden,true);
+ v.clips.speaking.readyState=2;v.clips.speaking.events.loadeddata();await v.flush();
+ assert.equal(v.context.__goldbachAnchorVideoActive,true);assert.equal(v.canvas.hidden,true);assert.equal(v.clips.idle.paused,false);
+ v.listeners['anchorvoice:start']({detail:{mood:'playful'}});await v.flush();assert.equal(v.clips.speaking.classList.contains('is-active'),true,'unready optional mood uses speaking');
+ v.clips.happy.readyState=2;v.listeners['anchorvoice:start']({detail:{mood:'happy'}});await v.flush();assert.equal(v.clips.happy.classList.contains('is-active'),true);
+ v.listeners['anchorvoice:end']();await v.flush();v.timers.forEach(fn=>fn());assert.equal(v.clips.idle.paused,false);assert.equal(v.clips.speaking.paused,true);assert.equal(v.clips.happy.paused,true);
+ v.clips.happy.events.error();assert.equal(v.context.__goldbachAnchorVideoActive,false);assert.equal(v.canvas.hidden,false);assert.equal(v.stage.hidden,true);
+});
